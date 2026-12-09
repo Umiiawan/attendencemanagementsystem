@@ -1,0 +1,83 @@
+# .NET
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+*.cache
+
+# Node / Vite
+**/node_modules/
+**/dist/
+**/.vite/
+**/*.tsbuildinfo
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+secrets/
+**/appsettings.*.local.json
+**/appsettings.Production.json
+private.pem
+*.key
+*.pfx
+*.p12
+
+# Customer license and hardware state
+license.lic
+*.lic
+.sysmon.dat
+
+# Logs, backups, and generated artifacts
+logs/
+backups/
+*.dump
+*.bak
+publish/
+coverage/
+TestResults/
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.config/launcher.env
+.config/logs/
+.config/dotnet-home/
+.config/device-credentials.key
+
+# Additional production security
+.config/
+*.hash
+*.pem
+!vendor/public.pem
+*.sql
+*.sqlite
+*.sqlite3
+*.db
+*.log
+*.backup
+*.zip.backup
+
+# Generated PDF build HTML (the finished PDFs are tracked below)
+docs/customer-pdf/_build/
+
+# Browser failure screenshots are local QA evidence, not documentation assets.
+docs/screenshots/fail-*
+# Vendor GUI test capture exposes a local test key path; not a customer asset.
+docs/screenshots/23-vendor-gui.png
+
+# PowerShell startup cache generated during local test runs
+StartupProfileData-*
+
+# Customer installer inputs required by the Windows workflow.
+# Keep release/ ignored except the four manuals and release notes referenced by the
+# Inno Setup script and the GitHub Actions packaging step.
+release/*
+!release/customer/
+release/customer/*
+!release/customer/*.pdf
+!release/customer/release-notes.txt
+/frontend/C:/

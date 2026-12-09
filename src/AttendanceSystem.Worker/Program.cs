@@ -1,0 +1,23 @@
+using AttendanceSystem.Application;
+using AttendanceSystem.DAL;
+using AttendanceSystem.Infrastructure;
+using AttendanceSystem.Worker;
+using AttendanceSystem.Worker.Workers;
+using Microsoft.Extensions.Options;
+using Serilog;
+
+var builder=Host.CreateApplicationBuilder(args);
+builder.Services.AddWindowsService(options=>options.ServiceName="Attendance System Worker");
+builder.Services.AddSerilog((services,configuration)=>configuration.ReadFrom.Configuration(builder.Configuration).ReadFrom.Services(services).Enrich.FromLogContext());
+builder.Services.AddApplication();
+builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddDal();
+builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
+var connection=builder.Configuration.GetConnectionString("Default");
+if(string.IsNullOrWhiteSpace(connection))throw new InvalidOperationException("ConnectionStrings:Default must be configured for the worker.");
+builder.Services.AddHostedService<DeviceSyncWorker>();
+builder.Services.AddHostedService<DailyFinalizerWorker>();
+builder.Services.AddHostedService<LicenseMonitorWorker>();
+builder.Services.AddHostedService<BackupWorker>();
+builder.Services.AddHostedService<WorkerHeartbeatService>();
+await builder.Build().RunAsync();

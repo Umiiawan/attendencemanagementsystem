@@ -1,0 +1,62 @@
+{
+  "base": "http://127.0.0.1:5094",
+  "database": "attendance_sprint_d_test",
+  "ranAt": "2026-12-08T04:29:20.050Z",
+  "counts": {
+    "total": 8,
+    "pass": 8,
+    "fail": 0,
+    "blocked": 0,
+    "notRun": 0
+  },
+  "results": [
+    {
+      "name": "setup wizard full nine-step workflow",
+      "status": "PASS"
+    },
+    {
+      "name": "employee deactivation + PostgreSQL state",
+      "status": "PASS"
+    },
+    {
+      "name": "device editing preserves credentials",
+      "status": "PASS"
+    },
+    {
+      "name": "dashboard aggregation beyond 100 rows",
+      "status": "PASS"
+    },
+    {
+      "name": "role restrictions for non-admin users",
+      "status": "PASS"
+    },
+    {
+      "name": "SignalR authenticated connection and reconnection",
+      "status": "PASS"
+    },
+    {
+      "name": "rsa-only expiry restricted mode",
+      "status": "PASS"
+    },
+    {
+      "name": "owner subscription expiry restricted mode",
+      "status": "PASS"
+    }
+  ],
+  "consoleErrors": [
+    "[2026-12-08T04:29:15.998Z] Error: Connection disconnected with error 'Error: WebSocket closed with status code: 1006 (no reason given).'.",
+    "[2026-12-08T04:29:15.999Z] Error: Connection disconnected with error 'Error: WebSocket closed with status code: 1006 (no reason given).'.",
+    "[2026-12-08T04:29:16.001Z] Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:29:16.002Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:29:16.002Z] Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:29:16.002Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:29:18.766Z] Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemaining\":0}: Status code ",
+    "[2026-12-08T04:29:18.767Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has ex",
+    "[2026-12-08T04:29:18.775Z] Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemaining\":0}: Status code ",
+    "[2026-12-08T04:29:18.776Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has ex",
+    "[2026-12-08T04:29:19.750Z] Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemaining\":0}: Status code ",
+    "[2026-12-08T04:29:19.750Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has ex",
+    "[2026-12-08T04:29:19.752Z] Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemaining\":0}: Status code ",
+    "[2026-12-08T04:29:19.752Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has ex"
+  ]
+}

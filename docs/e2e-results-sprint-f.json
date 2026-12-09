@@ -1,0 +1,119 @@
+{
+  "base": "http://127.0.0.1:5096",
+  "database": "attendance_sprint_f_test",
+  "ranAt": "2026-12-08T04:31:40.383Z",
+  "counts": {
+    "total": 20,
+    "pass": 20,
+    "fail": 0
+  },
+  "checks": [
+    {
+      "name": "fresh install redirects to owner activation",
+      "status": "PASS"
+    },
+    {
+      "name": "signup is blocked before activation",
+      "status": "PASS"
+    },
+    {
+      "name": "incorrect master credential is rejected and audited",
+      "status": "PASS"
+    },
+    {
+      "name": "correct master credential creates a six-month subscription",
+      "status": "PASS"
+    },
+    {
+      "name": "one-time administrator signup and company setup",
+      "status": "PASS"
+    },
+    {
+      "name": "public signup is permanently closed after the first administrator",
+      "status": "PASS"
+    },
+    {
+      "name": "representative customer records are seeded",
+      "status": "PASS"
+    },
+    {
+      "name": "normal active-license login opens the dashboard",
+      "status": "PASS"
+    },
+    {
+      "name": "fifteen-day warning is displayed only inside the warning window",
+      "status": "PASS"
+    },
+    {
+      "name": "grace period allows dismissal and continued use",
+      "status": "PASS"
+    },
+    {
+      "name": "expired login redirects to the professional renewal screen",
+      "status": "PASS"
+    },
+    {
+      "name": "wrong renewal credential fails, correct renewal extends and redirects to dashboard",
+      "status": "PASS"
+    },
+    {
+      "name": "duplicate renewal submissions extend the term only once",
+      "status": "PASS"
+    },
+    {
+      "name": "early renewal extends from the existing expiry date",
+      "status": "PASS"
+    },
+    {
+      "name": "customer data survived every expiry and renewal",
+      "status": "PASS"
+    },
+    {
+      "name": "subscription survives API restart and a migration re-run (upgrade)",
+      "status": "PASS"
+    },
+    {
+      "name": "clock rollback protection remains active",
+      "status": "PASS"
+    },
+    {
+      "name": "the activation credential is absent from API responses, logs, database and DOM",
+      "status": "PASS"
+    },
+    {
+      "name": "failed activation attempts are rate-limited",
+      "status": "PASS"
+    },
+    {
+      "name": "previously issued RSA license still imports and stays valid",
+      "status": "PASS"
+    }
+  ],
+  "results": [
+    {
+      "name": "owner activation, one-time signup, company setup and dashboard",
+      "status": "PASS",
+      "ms": 26459
+    }
+  ],
+  "consoleErrors": [
+    "[2026-12-08T04:31:27.835Z] Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemaining\":0}: Status code '402'",
+    "[2026-12-08T04:31:27.835Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemainin",
+    "[2026-12-08T04:31:27.835Z] Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemaining\":0}: Status code '402'",
+    "[2026-12-08T04:31:27.835Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemainin",
+    "[2026-12-08T04:31:33.796Z] Error: Connection disconnected with error 'Error: WebSocket closed with status code: 1006 (no reason given).'.",
+    "[2026-12-08T04:31:33.797Z] Error: Connection disconnected with error 'Error: WebSocket closed with status code: 1006 (no reason given).'.",
+    "WebSocket connection to 'ws://127.0.0.1:5096/ws/attendance?id=zZKVv_Md-cmwDSiE8ZISoQ&access_token=REDACTED",
+    "[2026-12-08T04:31:33.804Z] Error: Failed to start the transport 'WebSockets': Error: WebSocket failed to connect. The connection could not be found on the server, either the endpoint may not be a Sign",
+    "[2026-12-08T04:31:33.805Z] Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:31:33.805Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "WebSocket connection to 'ws://127.0.0.1:5096/ws/doors?id=PzhjFXSq1CTLNST3cHKIuw&access_token=REDACTED",
+    "[2026-12-08T04:31:33.815Z] Error: Failed to start the transport 'WebSockets': Error: WebSocket failed to connect. The connection could not be found on the server, either the endpoint may not be a Sign",
+    "[2026-12-08T04:31:33.816Z] Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:31:33.816Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:31:35.808Z] Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:31:35.808Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:31:35.818Z] Error: Failed to complete negotiation with the server: TypeError: Failed to fetch",
+    "[2026-12-08T04:31:35.818Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: TypeError: Failed to fetch"
+  ]
+}

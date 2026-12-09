@@ -1,0 +1,7 @@
+import { useMutation,useQuery,useQueryClient } from '@tanstack/react-query';import { api } from '../../../lib/api';
+export interface Schedule {id:string;dayOfWeek:number;startTime:string;endTime:string;isOvernight:boolean}
+export interface TimeZone {id:string;name:string;holidayCalendarId:string|null;is24_7:boolean;schedules:Schedule[]}
+export function useTimeZones(){return useQuery({queryKey:['time-zones'],queryFn:async()=> (await api.get<TimeZone[]>('/time-zones')).data})}
+export function useSaveTimeZone(){const q=useQueryClient();return useMutation({mutationFn:async(x:{id?:string;name:string;holidayCalendarId:string|null;is24_7:boolean})=>x.id?(await api.put(`/time-zones/${x.id}`,x)).data:(await api.post('/time-zones',x)).data,onSuccess:()=>q.invalidateQueries({queryKey:['time-zones']})})}
+export function useScheduleAction(){const q=useQueryClient();return useMutation({mutationFn:async(x:{zoneId:string;scheduleId?:string;dayOfWeek:number;startTime:string;endTime:string})=>x.scheduleId?(await api.put(`/time-zones/${x.zoneId}/schedules/${x.scheduleId}`,{dayOfWeek:x.dayOfWeek,startTime:x.startTime,endTime:x.endTime})).data:(await api.post(`/time-zones/${x.zoneId}/schedules`,{dayOfWeek:x.dayOfWeek,startTime:x.startTime,endTime:x.endTime})).data,onSuccess:()=>q.invalidateQueries({queryKey:['time-zones']})})}
+export function useDeleteTimeZone(){const q=useQueryClient();return useMutation({mutationFn:async(path:string)=>api.delete(path),onSuccess:()=>q.invalidateQueries({queryKey:['time-zones']})})}

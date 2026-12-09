@@ -1,0 +1,63 @@
+ATTENDANCE SYSTEM — PROPRIETARY COMMERCIAL SOFTWARE LICENSE
+
+Copyright (c) 2026 Attendance System. All rights reserved.
+
+This software, including its source code, object code, user interface, documentation, database schema and
+associated materials (the "Software"), is proprietary and is licensed, not sold.
+
+1. COMMERCIAL SUBSCRIPTION
+   Use of the Software requires a valid commercial subscription license issued by the vendor. A standard
+   subscription term is six (6) calendar months from the validity start date stated in the signed license,
+   followed by the grace period stated in that license (default seven days). Rights granted under an expired
+   subscription end when the grace period ends, subject to the restricted-mode terms below.
+
+2. GRANT OF LICENSE
+   Subject to payment of the applicable fees and a valid signed license, the vendor grants the customer a
+   non-exclusive, non-transferable, non-sublicensable, limited right to install and use the Software on the
+   machine identified by the hardware ID in that license, for the customer's internal business purposes, during
+   the subscription term.
+
+3. RESTRICTIONS
+   The customer may not: (a) copy, distribute, sublicense, rent, lease, sell or otherwise make the Software
+   available to third parties; (b) reverse engineer, decompile or disassemble the Software except to the extent
+   permitted by applicable law; (c) remove or alter proprietary notices; (d) use the Software on a machine other
+   than the licensed machine; (e) circumvent license verification, expiry, hardware binding or role-based
+   controls; or (f) use the Software to provide a commercial hosted service to third parties without a separate
+   written agreement.
+
+4. RESTRICTED MODE
+   When a subscription expires and its grace period ends, the Software operates in restricted mode: management
+   writes and remote door commands are disabled, while historical attendance records, reports, backups, license
+   renewal and passive attendance ingestion remain available. No physical door state is changed automatically
+   because a license expires.
+
+5. OFFLINE LICENSING
+   License verification is designed to work without an internet connection. The customer is responsible for
+   requesting and importing a renewal before expiry. The vendor is not responsible for outages caused by an
+   expired license that was not renewed.
+
+6. SUPPORT AND UPDATES
+   Support, maintenance and updates are provided only as stated in the applicable commercial order or support
+   agreement. No warranty of fitness for a particular purpose is provided beyond what that agreement states.
+
+7. THIRD-PARTY COMPONENTS
+   The Software includes third-party open-source components distributed under their own licenses. Those licenses
+   and notices are preserved in THIRD-PARTY-NOTICES.md and in the component packages. Nothing in this license
+   restricts rights granted to you by those third-party licenses.
+
+8. TERMINATION
+   This license terminates automatically if the customer materially breaches these terms. On termination the
+   customer must stop using the Software and remove it from its systems, while retaining its own data as required
+   by law and its backup policy.
+
+9. GOVERNING LAW
+   This license is governed by the laws of the vendor's principal place of business, without regard to conflict
+   of law rules, unless a signed commercial agreement states otherwise.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+VENDOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THE SOFTWARE, EXCEPT AS
+REQUIRED BY APPLICABLE LAW OR A SIGNED COMMERCIAL AGREEMENT.
+
+For licensing, renewal and support contact details, see the Vendor section of the application configuration or
+the contact information provided with your commercial order.

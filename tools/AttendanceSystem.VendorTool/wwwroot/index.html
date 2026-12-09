@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Attendance System — Vendor License Console</title>
+<style>
+:root{--navy:#0f172a;--ink:#1e293b;--slate:#64748b;--line:#dbe3ee;--blue:#1d4ed8;--mist:#f4f7fb}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;background:var(--mist);color:var(--ink)}
+header{background:var(--navy);color:#fff;padding:22px 32px;display:flex;align-items:center;gap:16px}
+header .mark{width:38px;height:38px;border:1.5px solid #93c5fd;border-radius:10px;display:grid;place-items:center;color:#93c5fd;font-weight:700}
+header h1{font-size:18px;margin:0}header p{margin:2px 0 0;color:#94a3b8;font-size:12px}
+main{max-width:1180px;margin:26px auto;padding:0 24px;display:grid;gap:20px;grid-template-columns:1.1fr .9fr}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 8px 22px rgba(15,23,42,.05)}
+h2{font-size:15px;margin:0 0 4px}.muted{color:var(--slate);font-size:12px;margin:0 0 16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}label{display:block;font-size:12px;font-weight:600;color:#334155;margin-bottom:5px}
+input,select,textarea{width:100%;border:1px solid var(--line);border-radius:9px;padding:9px 10px;font-size:13px;font-family:inherit;background:#fff}
+textarea{min-height:88px;font-family:ui-monospace,Menlo,monospace;font-size:11px}
+button{border:0;border-radius:9px;padding:10px 14px;font-weight:600;font-size:13px;cursor:pointer;background:var(--blue);color:#fff}
+button.secondary{background:#fff;color:#334155;border:1px solid var(--line)}button.danger{background:#b91c1c}
+button:disabled{opacity:.55;cursor:not-allowed}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.status{font-size:12px;color:var(--slate)}.ok{color:#047857}.bad{color:#b91c1c}
+.result{margin-top:14px;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:10px;padding:14px;font-size:13px;display:none}
+.result.bad{border-color:#fecaca;background:#fef2f2}
+.result dt{color:#475569;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-top:8px}.result dd{margin:2px 0 0;font-weight:600;word-break:break-all}
+table{width:100%;border-collapse:collapse;font-size:12px}th{text-align:left;color:#64748b;font-size:10px;text-transform:uppercase;letter-spacing:.06em;border-bottom:1px solid var(--line);padding:8px 6px}
+td{padding:8px 6px;border-bottom:1px solid #eef2f7;vertical-align:top}.mono{font-family:ui-monospace,Menlo,monospace;font-size:11px}
+.badge{display:inline-block;background:#eff6ff;color:#1d4ed8;border-radius:999px;padding:2px 8px;font-size:10px;font-weight:700}
+.step{border-left:3px solid var(--blue);background:#f8fafc;padding:10px 12px;border-radius:0 8px 8px 0;font-size:12px;margin-bottom:12px}
+footer{max-width:1180px;margin:6px auto 30px;padding:0 24px;color:#94a3b8;font-size:11px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div class="mark">A</div><div><h1>Vendor License Console</h1><p>Vendor-only tool · never distributed with the customer application</p></div></header>
+<main>
+  <section class="card">
+    <h2>Issue or renew a six-month license</h2>
+    <p class="muted">The private key stays on this machine. License content is signed offline with RSA-PSS.</p>
+    <div class="row" style="margin-bottom:14px"><span class="step" id="keyStatus">Checking signing key…</span></div>
+    <div class="grid">
+      <div><label>Customer / company name</label><input id="customerName" maxlength="100" placeholder="Acme Pvt Ltd"></div>
+      <div><label>Customer email</label><input id="customerEmail" type="email" maxlength="254" placeholder="admin@acme.example"></div>
+      <div><label>Machine hardware ID (64 hex)</label><input id="hwid" class="mono" maxlength="64" placeholder="0123…cdef"></div>
+      <div><label>Product name</label><input id="productName" maxlength="100" value="Attendance System"></div>
+      <div><label>Term</label><select id="months"><option value="6" selected>6 calendar months</option></select></div>
+      <div><label>Grace period (days)</label><input id="graceDays" type="number" min="0" max="90" value="7"></div>
+      <div><label>Tier</label><input id="tier" maxlength="40" value="commercial"></div>
+      <div><label>Valid from (renewals)</label><input id="validFrom" type="date"></div>
+    </div>
+    <div class="row" style="margin-top:16px">
+      <button id="generate">Generate signed license</button>
+      <button class="secondary" id="clear">Clear form</button>
+      <button class="secondary" id="copyDetails" disabled>Copy details</button>
+    </div>
+    <div class="result" id="result"></div>
+
+    <hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
+    <h2>Import a customer request</h2>
+    <p class="muted">Load the JSON request downloaded by the customer, then generate the renewal.</p>
+    <div class="grid">
+      <div><label>Request file</label><input id="requestFile" type="file" accept="application/json,.json"></div>
+      <div><label>Request preview</label><textarea id="requestPreview" readonly placeholder="No request loaded"></textarea></div>
+    </div>
+    <div class="row" style="margin-top:12px"><button id="renew" disabled>Generate renewal from request</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Local issuance history</h2>
+    <p class="muted">Stored only on this vendor machine in a mode-600 file.</p>
+    <div class="row" style="margin-bottom:10px"><input id="search" placeholder="Search customer, hardware ID, product…" style="flex:1"><button class="secondary" id="export">Export CSV</button></div>
+    <div style="overflow:auto;max-height:520px"><table><thead><tr><th>Issued</th><th>Customer</th><th>Expires</th><th>Kind</th></tr></thead><tbody id="history"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody></table></div>
+  </section>
+</main>
+<footer>Private signing key material is never displayed or transmitted. This console is a vendor workflow, not a customer feature.</footer>
+<script>
+const $ = (id) => document.getElementById(id);
+let lastResponse = null;
+function b64ToBlob(b64, type) { const bin = atob(b64); const bytes = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i); return new Blob([bytes], {type}); }
+function download(name, blob) { const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1500); }
+function showResult(data) {
+  lastResponse = data; $('copyDetails').disabled = false;
+  const el = $('result'); el.className='result'; el.style.display='block';
+  el.innerHTML = `<strong>License generated</strong>
+    <dl><dt>License ID</dt><dd class="mono">${data.licenseId}</dd>
+    <dt>Customer</dt><dd>${$('customerName').value} &lt;${$('customerEmail').value}&gt;</dd>
+    <dt>Machine ID</dt><dd class="mono">${$('hwid').value}</dd>
+    <dt>Issued</dt><dd>${new Date(data.issuedAt).toLocaleDateString()}</dd>
+    <dt>Validity start</dt><dd>${new Date(data.validityStart).toLocaleDateString()}</dd>
+    <dt>Expires</dt><dd>${new Date(data.expiresAt).toLocaleDateString()}</dd></dl>
+    <div class="row" style="margin-top:12px"><button id="download">Download .lic</button></div>`;
+  $('download').onclick = () => download(data.fileName, b64ToBlob(data.contentBase64, 'application/json'));
+}
+function failure(error) { const el=$('result'); el.className='result bad'; el.style.display='block'; el.textContent = error; }
+async function generate(fromRequest=false) {
+  $('generate').disabled = $('renew').disabled = true;
+  try {
+    let body;
+    if (fromRequest) body = { requestJson: $('requestPreview').value, months: 6, graceDays: Number($('graceDays').value), tier: $('tier').value };
+    else body = { customerName:$('customerName').value.trim(), customerEmail:$('customerEmail').value.trim(), hwid:$('hwid').value.trim(), productName:$('productName').value.trim(), months:6, graceDays:Number($('graceDays').value), tier:$('tier').value.trim(), validFrom: $('validFrom').value || null };
+    const response = await fetch(fromRequest ? '/api/renew' : '/api/license', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || data.title || 'License generation failed');
+    showResult(data); loadHistory();
+  } catch (error) { failure(error.message); }
+  finally { $('generate').disabled = $('renew').disabled = !$('requestPreview').value; }
+}
+async function loadHistory() {
+  const q = $('search').value.trim();
+  const rows = await fetch(`/api/history?q=${encodeURIComponent(q)}`).then(r=>r.json());
+  $('history').innerHTML = rows.length ? rows.map(r=>`<tr><td>${new Date(r.issuedAt).toLocaleDateString()}</td><td>${r.customerName}<div class="mono">${r.hwid.slice(0,10)}…</div></td><td>${new Date(r.expiresAt).toLocaleDateString()}</td><td><span class="badge">${r.kind}</span></td></tr>`).join('') : '<tr><td colspan="4" class="muted">No issuance records yet.</td></tr>';
+}
+$('generate').onclick = () => generate(false);
+$('renew').onclick = () => generate(true);
+$('clear').onclick = () => { ['customerName','customerEmail','hwid','validFrom'].forEach(id=>$(id).value=''); $('productName').value='Attendance System'; $('result').style.display='none'; $('copyDetails').disabled=true; };
+$('copyDetails').onclick = async () => { if (!lastResponse) return; const text = `License ${lastResponse.licenseId}\nCustomer: ${$('customerName').value}\nMachine: ${$('hwid').value}\nStarts: ${lastResponse.validityStart}\nExpires: ${lastResponse.expiresAt}`; await navigator.clipboard.writeText(text); $('copyDetails').textContent='Copied'; setTimeout(()=>$('copyDetails').textContent='Copy details',1500); };
+$('export').onclick = () => { window.location = '/api/history/export'; };
+$('search').oninput = loadHistory;
+$('requestFile').onchange = async (event) => {
+  const file = event.target.files[0]; if (!file) return;
+  const text = await file.text(); $('requestPreview').value = text; $('renew').disabled = false;
+  try { const r = JSON.parse(text); $('customerName').value = r.customerName || r.companyName || ''; $('customerEmail').value = r.customerEmail || r.email || ''; $('hwid').value = r.hwid || r.hardwareId || ''; $('productName').value = r.productName || 'Attendance System'; } catch {}
+};
+(async () => {
+  try {
+    const state = await fetch('/api/state').then(r=>r.json());
+    $('keyStatus').textContent = `Signing key: ${state.privateKeyPath} · history ${state.historyCount} record(s) · ${new Date(state.serverTime).toLocaleString()}`;
+    $('productName').value = state.defaultProduct;
+  } catch { $('keyStatus').textContent = 'Signing key status unavailable'; }
+  loadHistory();
+})();
+</script>
+</body></html>

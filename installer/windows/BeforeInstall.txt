@@ -1,0 +1,22 @@
+Attendance System - offline Windows installation
+
+This installer is fully offline. It bundles the self-contained API, Worker and Setup applications, the browser
+application, PostgreSQL 16.10 for Windows x64, the Microsoft Visual C++ runtime and the commercial licensing
+configuration. It does not download anything and does not require Node.js, .NET SDK, Docker or a separately
+installed PostgreSQL.
+
+The software owner must enter the confidential owner activation credential on the activation screen after the
+installation opens. The credential is not part of this installer; only its salted BCrypt verifier is installed.
+Customers must not be given the plaintext credential.
+
+The installer will:
+- create the PostgreSQL database and apply all schema migrations;
+- generate unique database and JWT secrets and protect them under C:\ProgramData\AttendanceSystem;
+- register and start the PostgreSQL, API and Worker services with automatic startup;
+- open the owner activation screen when installation finishes;
+- preserve the database, subscription, protected secrets and backups during repair or upgrade;
+- preserve C:\ProgramData\AttendanceSystem by default during uninstall.
+
+Do not run this installer without administrator rights. Do not install over a running service from a different
+installation. A local administrator on the customer machine can ultimately modify the database, files or clock;
+absolute tamper prevention is not claimed in an offline, customer-controlled environment.

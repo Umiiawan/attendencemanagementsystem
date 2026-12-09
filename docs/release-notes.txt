@@ -1,0 +1,9 @@
+Attendance System 1.0.0 — release notes
+- Offline attendance, access control, device synchronization and reporting.
+- Repaired time-zone aware attendance engine (Asia/Karachi default, DST-safe, overnight shifts, holidays).
+- Encrypted device credentials, capability-aware Hikvision ISAPI driver, explicit ZKTeco SDK requirement.
+- Offline RSA-PSS licensing with grace period, read-only mode, clock-rollback detection and renewal requests.
+- One-click Windows installer (Inno Setup source provided; build on Windows).
+- Diagnostics, verified backups, restore utility, security headers, login throttling and session invalidation.
+Known limitations: ZKTeco requires its Windows SDK and is not operational in this build; Hikvision firmware is not
+physically verified; monthly attendance and device tabbed UI are not yet implemented.

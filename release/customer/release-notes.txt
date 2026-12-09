@@ -1,0 +1,25 @@
+Attendance System 1.0.0 — release notes
+- Offline attendance, access control, device synchronization and reporting.
+- Time-zone aware attendance engine (Asia/Karachi default, DST-safe, overnight shifts, holidays).
+- Encrypted device credentials, capability-aware Hikvision ISAPI driver, explicit ZKTeco SDK requirement.
+- Owner-controlled six-month activation and renewal with a confidential, reusable credential verified against a
+  BCrypt hash; the plaintext is never stored in source, the frontend, API responses, logs or the database.
+- First-run flow: owner activation → one-time administrator signup (local server only) → company setup → dashboard.
+- Backend subscription checks on login; 15-day reminder, dismissible seven-day grace and restricted mode after
+  expiry. The professional renewal screen extends six months (early renewal from the existing expiry) and returns
+  to the dashboard without another login.
+- Existing RSA-PSS signed licenses remain supported; the later of the signed license and owner subscription is used.
+- Subscription survives restart, reboot, upgrade, repair and database backup/restore; clock-rollback protection is
+  retained. No door state changes automatically on expiry.
+- Offline Windows one-click installer source: self-contained API/Worker/Setup, compiled frontend, all eight
+  migrations, bundled PostgreSQL 16.10 x64, bundled VC++ runtime, automatic PostgreSQL/API/Worker services,
+  automatic database creation and migrations, protected generated credentials, firewall option, automatic browser
+  launch, and preservation of customer data/subscription/encryption keys during upgrade and uninstall.
+- The Windows installer executable must be compiled on Windows or with the provided GitHub Actions workflow; see
+  docs/windows-installer-build.md. The macOS build environment did not compile or execute it.
+- Diagnostics, verified backups, restore utility, security headers, login throttling and session invalidation.
+Known limitations: ZKTeco requires its Windows SDK and is not operational in this build; Hikvision firmware is not
+physically verified; physical door commands were not tested; the Windows installation/reboot/upgrade/uninstall
+acceptance is blocked until the Windows build is executed; monthly attendance and device tabbed UI are not yet
+implemented. On an offline, customer-controlled machine a local administrator can tamper with the database, clock
+or credential hash, so absolute tamper prevention is not claimed. See known-limitations.md.

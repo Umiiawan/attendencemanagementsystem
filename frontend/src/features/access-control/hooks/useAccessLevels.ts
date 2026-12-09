@@ -1,0 +1,5 @@
+import { useMutation,useQuery,useQueryClient } from '@tanstack/react-query';import { api } from '../../../lib/api';
+export interface AccessLevel {id:string;name:string;timeZoneId:string|null;doorIds:string[]}
+export function useAccessLevels(){return useQuery({queryKey:['access-levels'],queryFn:async()=> (await api.get<AccessLevel[]>('/access-levels')).data})}
+export function useSaveAccessLevel(){const q=useQueryClient();return useMutation({mutationFn:async(x:{id?:string;name:string;timeZoneId?:string|null})=>x.id?(await api.put(`/access-levels/${x.id}`,{name:x.name,timeZoneId:x.timeZoneId??null})).data:(await api.post('/access-levels',{name:x.name,timeZoneId:x.timeZoneId??null})).data,onSuccess:()=>q.invalidateQueries({queryKey:['access-levels']})})}
+export function useAccessLevelAction(){const q=useQueryClient();return useMutation({mutationFn:async(x:{path:string;method:'post'|'delete';body?:unknown})=>x.method==='post'?(await api.post(x.path,x.body??{})).data:api.delete(x.path),onSuccess:()=>q.invalidateQueries({queryKey:['access-levels']})})}

@@ -1,0 +1,48 @@
+:root { --navy: #0f172a; --navy-2: #1e3a5f; --accent: #1d4ed8; --slate: #475569; --line: #dbe3ee; --mist: #f4f7fb; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 10.5pt; line-height: 1.55; color: #1e293b; }
+.cover { height: 250mm; padding: 24mm 18mm; color: #fff; background: linear-gradient(140deg, #0f172a 0%, #14263f 55%, #1e3a5f 100%); display: flex; flex-direction: column; page-break-after: always; }
+.cover .brand { display: flex; align-items: center; gap: 10pt; font-size: 12pt; letter-spacing: .24em; text-transform: uppercase; color: #cbd5e1; }
+.cover .mark { width: 34pt; height: 34pt; border: 1.5pt solid #93c5fd; border-radius: 9pt; display: grid; place-items: center; font-weight: 700; color: #93c5fd; letter-spacing: 0; }
+.cover h1 { margin: 40mm 0 0; font-size: 34pt; line-height: 1.08; letter-spacing: -0.5pt; }
+.cover .subtitle { margin: 6mm 0 0; font-size: 14pt; color: #cbd5e1; max-width: 140mm; }
+.cover .rule { width: 40mm; height: 2pt; background: #3b82f6; margin: 10mm 0; }
+.cover .meta { margin-top: auto; font-size: 9.5pt; color: #94a3b8; line-height: 1.9; }
+.cover .meta strong { color: #e2e8f0; font-weight: 600; }
+.toc { page-break-after: always; }
+.toc h1 { font-size: 22pt; color: var(--navy); margin: 0 0 4mm; }
+.toc ol { margin: 0; padding-left: 0; list-style: none; counter-reset: toc; }
+.toc li { counter-increment: toc; padding: 2.6mm 0; border-bottom: .5pt solid var(--line); font-size: 11pt; color: #334155; }
+.toc li::before { content: counter(toc, decimal-leading-zero); color: #2563eb; font-weight: 700; margin-right: 6mm; font-size: 9.5pt; }
+.doc-control { margin-top: 12mm; border-collapse: collapse; width: 100%; font-size: 9.5pt; }
+.doc-control th, .doc-control td { text-align: left; padding: 2.5mm 3mm; border: .5pt solid var(--line); vertical-align: top; }
+.doc-control th { background: var(--mist); color: var(--navy); width: 34mm; }
+.chapter { page-break-before: always; }
+.chapter > h1 { font-size: 20pt; color: var(--navy); margin: 0 0 1mm; letter-spacing: -0.2pt; }
+.chapter > .lede { color: var(--slate); font-size: 10.5pt; margin: 0 0 6mm; border-left: 2.5pt solid var(--accent); padding-left: 4mm; }
+h2 { font-size: 13pt; color: var(--navy-2); margin: 7mm 0 2mm; }
+h3 { font-size: 11pt; color: #1e293b; margin: 5mm 0 1.5mm; }
+p { margin: 0 0 3mm; }
+ul, ol { margin: 0 0 3.5mm; padding-left: 5.5mm; }
+li { margin: 0 0 1.4mm; }
+table { width: 100%; border-collapse: collapse; margin: 3mm 0 5mm; font-size: 9.3pt; page-break-inside: avoid; }
+th { background: var(--navy); color: #fff; text-align: left; padding: 2.4mm 2.8mm; font-weight: 600; }
+td { padding: 2.2mm 2.8mm; border: .5pt solid var(--line); vertical-align: top; }
+tbody tr:nth-child(even) td { background: #f8fafc; }
+.callout { border: .5pt solid var(--line); border-left: 3pt solid #2563eb; background: var(--mist); border-radius: 1.5mm; padding: 3.5mm 4mm; margin: 4mm 0; page-break-inside: avoid; font-size: 9.6pt; }
+.callout.warn { border-left-color: #d97706; background: #fffbeb; }
+.callout.stop { border-left-color: #dc2626; background: #fef2f2; }
+.callout strong { color: var(--navy); }
+figure { margin: 5mm 0; page-break-inside: avoid; }
+figure img { width: 100%; max-height: 118mm; object-fit: contain; border: .5pt solid var(--line); border-radius: 1.5mm; background: #fff; }
+figcaption { font-size: 8.6pt; color: #64748b; margin-top: 1.8mm; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; }
+.kpi-row { display: flex; gap: 3mm; margin: 4mm 0; }
+.kpi { flex: 1; border: .5pt solid var(--line); border-radius: 2mm; padding: 3mm; }
+.kpi span { display: block; font-size: 8pt; text-transform: uppercase; letter-spacing: .08em; color: #64748b; }
+.kpi strong { font-size: 15pt; color: var(--navy); }
+.small { font-size: 9pt; color: #64748b; }
+.pagebreak { page-break-before: always; }
+.mono { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 9pt; background: #f1f5f9; padding: .5mm 1.2mm; border-radius: .8mm; }
+
+figure.tall img { max-height: 158mm; }

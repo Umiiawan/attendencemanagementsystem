@@ -1,0 +1,146 @@
+{
+  "base": "http://127.0.0.1:5084",
+  "ranAt": "2026-12-08T04:28:13.420Z",
+  "results": [
+    {
+      "name": "auth invalid login",
+      "status": "PASS"
+    },
+    {
+      "name": "auth login dashboard",
+      "status": "PASS"
+    },
+    {
+      "name": "auth logout",
+      "status": "PASS"
+    },
+    {
+      "name": "protected route redirect",
+      "status": "PASS"
+    },
+    {
+      "name": "employee create + assign",
+      "status": "PASS"
+    },
+    {
+      "name": "employee edit + deactivate",
+      "status": "PASS"
+    },
+    {
+      "name": "employee search pagination",
+      "status": "PASS"
+    },
+    {
+      "name": "department create",
+      "status": "PASS"
+    },
+    {
+      "name": "shift create",
+      "status": "PASS"
+    },
+    {
+      "name": "punch policy page",
+      "status": "PASS"
+    },
+    {
+      "name": "holiday calendar create",
+      "status": "PASS"
+    },
+    {
+      "name": "daily attendance populated",
+      "status": "PASS"
+    },
+    {
+      "name": "monthly attendance populated",
+      "status": "PASS"
+    },
+    {
+      "name": "attendance department filter",
+      "status": "PASS"
+    },
+    {
+      "name": "quarantine mapping + repeat",
+      "status": "PASS"
+    },
+    {
+      "name": "device create + tabs + redaction",
+      "status": "PASS"
+    },
+    {
+      "name": "device credential update",
+      "status": "PASS"
+    },
+    {
+      "name": "device diagnostics failure handled",
+      "status": "PASS"
+    },
+    {
+      "name": "device sync status",
+      "status": "PASS"
+    },
+    {
+      "name": "access-level picker assignment",
+      "status": "PASS"
+    },
+    {
+      "name": "access time zones page",
+      "status": "PASS"
+    },
+    {
+      "name": "temporary overrides page",
+      "status": "PASS"
+    },
+    {
+      "name": "alarm acknowledge + resolve",
+      "status": "PASS"
+    },
+    {
+      "name": "reports preview + excel + pdf",
+      "status": "PASS"
+    },
+    {
+      "name": "monthly export excel",
+      "status": "PASS"
+    },
+    {
+      "name": "users list + create modal",
+      "status": "PASS"
+    },
+    {
+      "name": "settings save",
+      "status": "PASS"
+    },
+    {
+      "name": "diagnostics rows",
+      "status": "PASS"
+    },
+    {
+      "name": "license renewal download",
+      "status": "PASS"
+    },
+    {
+      "name": "setup wizard + resume",
+      "status": "PASS"
+    },
+    {
+      "name": "signalR negotiate",
+      "status": "PASS"
+    },
+    {
+      "name": "spa route refresh",
+      "status": "PASS"
+    },
+    {
+      "name": "responsive layouts",
+      "status": "PASS"
+    },
+    {
+      "name": "offline assets only",
+      "status": "PASS"
+    }
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+  ]
+}

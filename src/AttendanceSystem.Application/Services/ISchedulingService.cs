@@ -1,0 +1,9 @@
+using AttendanceSystem.Application.Common;
+using AttendanceSystem.Application.DTOs.Scheduling;
+namespace AttendanceSystem.Application.Services;
+public interface ISchedulingService
+{
+ Task<IReadOnlyList<TimeZoneDto>> TimeZonesAsync(CancellationToken ct); Task<TimeZoneDto?> TimeZoneAsync(Guid id,CancellationToken ct); Task<Result<TimeZoneDto>> SaveTimeZoneAsync(Guid? id,SaveTimeZoneRequest request,CancellationToken ct); Task<Result> DeleteTimeZoneAsync(Guid id,CancellationToken ct); Task<Result<ScheduleDto>> AddScheduleAsync(Guid id,SaveScheduleRequest request,CancellationToken ct); Task<Result<ScheduleDto>> UpdateScheduleAsync(Guid id,Guid scheduleId,SaveScheduleRequest request,CancellationToken ct); Task<Result> DeleteScheduleAsync(Guid id,Guid scheduleId,CancellationToken ct);
+ Task<IReadOnlyList<HolidayCalendarDto>> CalendarsAsync(CancellationToken ct); Task<HolidayCalendarDto?> CalendarAsync(Guid id,CancellationToken ct); Task<Result<HolidayCalendarDto>> SaveCalendarAsync(Guid? id,SaveHolidayCalendarRequest request,CancellationToken ct); Task<Result> DeleteCalendarAsync(Guid id,CancellationToken ct); Task<Result<HolidayDto>> AddHolidayAsync(Guid id,SaveHolidayRequest request,CancellationToken ct); Task<Result<HolidayDto>> UpdateHolidayAsync(Guid id,Guid holidayId,SaveHolidayRequest request,CancellationToken ct); Task<Result> DeleteHolidayAsync(Guid id,Guid holidayId,CancellationToken ct);
+ Task<IReadOnlyList<PunchPolicyDto>> PoliciesAsync(CancellationToken ct); Task<PunchPolicyDto?> PolicyAsync(Guid id,CancellationToken ct); Task<Result<PunchPolicyDto>> SavePolicyAsync(Guid? id,SavePunchPolicyRequest request,CancellationToken ct); Task<Result> DeletePolicyAsync(Guid id,CancellationToken ct); Task<Result<PunchPolicyDto>> SetDefaultAsync(Guid id,CancellationToken ct);
+}

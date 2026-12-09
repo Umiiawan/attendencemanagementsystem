@@ -1,0 +1,11 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+await page.goto('http://127.0.0.1:5095/login');
+await page.waitForSelector('text=Activation required');
+await page.getByLabel(/customer company name/i).fill('Example Company');
+await page.getByLabel(/customer email/i).fill('admin@example.com');
+await page.getByRole('button', { name: /copy machine id/i }).click();
+await page.waitForTimeout(300);
+await page.screenshot({ path: '/Users/macbookpro/Desktop/attendenceoffline/docs/screenshots/24-activation-required.png', fullPage: true });
+await browser.close();

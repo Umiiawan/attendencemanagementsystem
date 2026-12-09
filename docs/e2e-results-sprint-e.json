@@ -1,0 +1,32 @@
+{
+  "base": "http://127.0.0.1:5095",
+  "database": "attendance_sprint_e_test",
+  "ranAt": "2026-12-08T04:31:06.138Z",
+  "counts": {
+    "total": 3,
+    "pass": 3,
+    "fail": 0,
+    "blocked": 0,
+    "notRun": 0
+  },
+  "results": [
+    {
+      "name": "vendor GUI generates and exports a six-month license",
+      "status": "PASS"
+    },
+    {
+      "name": "legacy RSA activation, warning, grace, expiry and renewal",
+      "status": "PASS"
+    },
+    {
+      "name": "installer and build script exclude vendor tooling and private keys",
+      "status": "PASS"
+    }
+  ],
+  "consoleErrors": [
+    "[2026-12-08T04:31:02.456Z] Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemaining\":0}: Status code ",
+    "[2026-12-08T04:31:02.456Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has ex",
+    "[2026-12-08T04:31:02.456Z] Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has expired\",\"daysRemaining\":0}: Status code ",
+    "[2026-12-08T04:31:02.456Z] Error: Failed to start the connection: Error: Failed to complete negotiation with the server: Error: {\"error\":\"LICENSE_EXPIRED\",\"message\":\"License has ex"
+  ]
+}

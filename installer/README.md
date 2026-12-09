@@ -1,0 +1,88 @@
+# Windows installer source
+
+The Inno Setup script builds the **offline customer installer** for Windows x64. The executable can only be compiled
+on Windows with Inno Setup 6. This repository contains the complete source, the offline PostgreSQL/VC++ payloads and
+a GitHub Actions workflow; the executable was not compiled in the macOS build environment.
+
+## Owner preparation (macOS)
+
+> The customer Setup tool is built with `CUSTOMER_BUILD` and does **not** include the owner-credential command.
+> Use the macOS/vendor Setup tool to create the hash.
+
+The software owner creates the activation credential hash on their own Mac; only the hash is used by the build:
+
+```bash
+cd /path/to/attendenceoffline
+dotnet run -c Release --project tools/AttendanceSystem.Setup -- owner-credential set
+# or publish the Setup tool for macOS and run the same command
+dotnet publish tools/AttendanceSystem.Setup -c Release -r osx-arm64 --self-contained true -o /secure/setup-macos
+/secure/setup-macos/AttendanceSystem.Setup owner-credential set
+```
+
+Default output: `~/.config/attendance-system/owner-credential.hash` (mode 600). The command asks twice with masked
+input, requires 24-72 UTF-8 bytes and writes only a salted BCrypt hash. Never send the plaintext to the customer or
+commit it. Copy only the hash to the Windows build machine or store it as the GitHub secret
+`OWNER_CREDENTIAL_HASH`.
+
+## Build
+
+```powershell
+$env:OWNER_CREDENTIAL_HASH_PATH = 'C:\secure\owner-credential.hash'   # required; BCrypt hash only
+$env:VENDOR_PUBLIC_KEY_PATH = 'C:\secure\vendor-public.pem'            # optional; legacy .lic import
+$env:VENDOR_PROVIDER_NAME = '<provider>'
+$env:VENDOR_SUPPORT_EMAIL = '<email>'
+$env:VENDOR_SUPPORT_PHONE = '<phone>'
+$env:VENDOR_WHATSAPP = '<number>'
+$env:VENDOR_WEBSITE = '<url>'
+$env:VENDOR_RENEWAL_INSTRUCTIONS = '<instructions>'
+powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
+```
+
+The build publishes API/Worker/Setup self-contained for `win-x64`, builds the frontend, copies it into the API web
+root, validates the owner hash, writes `publish\api\appsettings.Production.json` with the optional legacy public key
+and branding, stages the owner verifier under `publish\secrets` with SYSTEM/Administrators ACLs, rejects vendor
+tools/private keys/`.lic` files and compiles the installer.
+
+## What the installer does
+
+- Installs the self-contained API, Worker, Setup, frontend, docs and PDFs.
+- Extracts the bundled PostgreSQL 16.10 x64 payload, runs `initdb`, configures localhost-only access, registers and
+  starts the `AttendanceSystemPostgres` service.
+- Creates the `attendance_app` role and `attendance` database with generated credentials.
+- Generates the JWT key, device-credential key and PostgreSQL superuser password; stores them only in protected files
+  under `C:\ProgramData\AttendanceSystem`.
+- Applies all migrations and default master data.
+- Registers `AttendanceSystemApi` and `AttendanceSystemWorker` as automatic Windows services with restart actions and
+  a dependency on PostgreSQL.
+- Adds a Domain/Private firewall rule when the task is selected, chooses a free API port if 5000 is occupied, and
+  opens `http://localhost:<port>/onboarding`.
+- Preserves the database, subscription, configuration, secrets, logs and backups during repair/upgrade.
+- Preserves `C:\ProgramData\AttendanceSystem` by default during uninstall.
+
+The owner credential verifier is installed under `C:\ProgramData\AttendanceSystem\secrets`. No plaintext credential,
+development account, test license or private signing key is shipped.
+
+## Offline payloads
+
+| Payload | Path | SHA-256 |
+|---|---|---|
+| PostgreSQL 16.10 x64 (trimmed official binaries) | `installer/postgres/postgresql-16.10-1-windows-x64-minimal.zip` (41 MB) | `fd1a539d8161379fa3b338e09be50f20eb8ee6e12f6827d3916d97bcb6e28643` |
+| Microsoft VC++ 2015-2022 x64 runtime | `installer/postgres/VC_redist.x64.exe` (24 MB) | `cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b` |
+
+The PostgreSQL payload contains only `pgsql/bin`, `pgsql/lib` and `pgsql/share`; pgAdmin, StackBuilder, headers and
+documentation are omitted. Nothing is downloaded during customer installation.
+
+## GitHub Actions
+
+Run the **windows-installer** workflow with the `OWNER_CREDENTIAL_HASH` secret. It builds the installer on a Windows
+runner, verifies the payload hashes and uploads `AttendanceSystem-Customer-Package`. See
+[../docs/windows-installer-build.md](../docs/windows-installer-build.md) for the full procedure and Windows acceptance
+checklist.
+
+## Code signing
+
+Optional. Sign the finished installer on the Windows build machine with the vendor code-signing certificate, then
+recompute `SHA256SUMS.txt`. Never commit the signing private key.
+
+The vendor GUI/CLI (`tools/AttendanceSystem.VendorTool`) is built and run only on vendor-controlled machines. It is
+not referenced by the API, Worker, Setup project or this installer.

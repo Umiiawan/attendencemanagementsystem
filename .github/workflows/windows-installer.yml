@@ -1,0 +1,127 @@
+name: windows-installer
+
+# Builds the offline Windows x64 installer on a Windows runner and uploads only the customer artifact.
+# Required repository secret:
+#   OWNER_CREDENTIAL_HASH  - the BCrypt hash created by the software owner on macOS (never the plaintext)
+# Optional repository secrets:
+#   VENDOR_PUBLIC_KEY_PEM  - legacy RSA public key (PEM) for existing signed .lic imports
+#   VENDOR_PROVIDER_NAME, VENDOR_SUPPORT_EMAIL, VENDOR_SUPPORT_PHONE, VENDOR_WHATSAPP, VENDOR_WEBSITE,
+#   VENDOR_RENEWAL_INSTRUCTIONS
+#
+# The plaintext owner credential must never be stored in this repository or in a GitHub secret. Only its
+# BCrypt verifier is stored in the secret.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+
+      - name: Verify offline PostgreSQL and VC++ payload hashes
+        shell: pwsh
+        run: |
+          $pg = 'installer/postgres/postgresql-16.10-1-windows-x64-minimal.zip'
+          $vc = 'installer/postgres/VC_redist.x64.exe'
+          if (-not (Test-Path $pg)) { throw "Missing $pg" }
+          if (-not (Test-Path $vc)) { throw "Missing $vc" }
+          $pgHash = (Get-FileHash $pg -Algorithm SHA256).Hash.ToLower()
+          $vcHash = (Get-FileHash $vc -Algorithm SHA256).Hash.ToLower()
+          if ($pgHash -ne 'fd1a539d8161379fa3b338e09be50f20eb8ee6e12f6827d3916d97bcb6e28643') { throw "PostgreSQL payload hash mismatch: $pgHash" }
+          if ($vcHash -ne 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b') { throw "VC++ payload hash mismatch: $vcHash" }
+
+      - name: Write owner credential verifier and optional legacy public key
+        shell: pwsh
+        env:
+          OWNER_CREDENTIAL_HASH: ${{ secrets.OWNER_CREDENTIAL_HASH }}
+          VENDOR_PUBLIC_KEY_PEM: ${{ secrets.VENDOR_PUBLIC_KEY_PEM }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:OWNER_CREDENTIAL_HASH)) {
+            throw 'Repository secret OWNER_CREDENTIAL_HASH is missing. The software owner must create it on macOS and store only the BCrypt hash.'
+          }
+          $ownerFile = Join-Path $env:RUNNER_TEMP 'owner-credential.hash'
+          Set-Content -Path $ownerFile -Value $env:OWNER_CREDENTIAL_HASH.Trim() -Encoding ASCII -NoNewline
+          if ((Get-Content $ownerFile -Raw).Trim() -notmatch '^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$') {
+            throw 'OWNER_CREDENTIAL_HASH is not a BCrypt hash. Never store the plaintext credential.'
+          }
+          "OWNER_CREDENTIAL_HASH_PATH=$ownerFile" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if (-not [string]::IsNullOrWhiteSpace($env:VENDOR_PUBLIC_KEY_PEM)) {
+            $publicKeyFile = Join-Path $env:RUNNER_TEMP 'vendor-public.pem'
+            Set-Content -Path $publicKeyFile -Value $env:VENDOR_PUBLIC_KEY_PEM -Encoding ASCII
+            "VENDOR_PUBLIC_KEY_PATH=$publicKeyFile" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - name: Build installer
+        shell: pwsh
+        env:
+          VENDOR_PROVIDER_NAME: ${{ secrets.VENDOR_PROVIDER_NAME }}
+          VENDOR_SUPPORT_EMAIL: ${{ secrets.VENDOR_SUPPORT_EMAIL }}
+          VENDOR_SUPPORT_PHONE: ${{ secrets.VENDOR_SUPPORT_PHONE }}
+          VENDOR_WHATSAPP: ${{ secrets.VENDOR_WHATSAPP }}
+          VENDOR_WEBSITE: ${{ secrets.VENDOR_WEBSITE }}
+          VENDOR_RENEWAL_INSTRUCTIONS: ${{ secrets.VENDOR_RENEWAL_INSTRUCTIONS }}
+        run: ./installer/build-installer.ps1
+
+      - name: Verify the artifact is a real installer and contains no vendor material
+        shell: pwsh
+        run: |
+          $exe = 'release/customer/AttendanceSystem-Setup-x64.exe'
+          if (-not (Test-Path $exe)) { throw 'Installer executable was not produced.' }
+          if ((Get-Item $exe).Length -lt 50MB) { throw 'Installer is unexpectedly small; it cannot contain the offline payload.' }
+          $forbidden = Get-ChildItem -Path publish -Recurse -File | Where-Object {
+            $_.Name -match '\.lic$' -or $_.Name -match 'private.*\.pem$' -or $_.FullName -match 'VendorTool'
+          }
+          if ($forbidden) { throw "Vendor/private material found in publish: $($forbidden.FullName -join ', ')" }
+
+      - name: Assemble customer package
+        shell: pwsh
+        run: |
+          $pkg = 'release/customer/package'
+          Remove-Item $pkg -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+          Copy-Item 'release/customer/AttendanceSystem-Setup-x64.exe' $pkg
+          Copy-Item 'release/customer/Quick-Start-Guide.pdf' $pkg
+          Copy-Item 'release/customer/User-Manual.pdf' $pkg
+          Copy-Item 'release/customer/Installation-Guide.pdf' $pkg
+          Copy-Item 'release/customer/Hardware-Compatibility.pdf' $pkg
+          Copy-Item 'LICENSE' $pkg
+          Copy-Item 'THIRD-PARTY-NOTICES.md' $pkg
+          Copy-Item 'release/customer/release-notes.txt' $pkg
+          Copy-Item 'docs/known-limitations.md' $pkg
+          $hashes = Get-ChildItem $pkg -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          }
+          $hashes | Set-Content (Join-Path $pkg 'SHA256SUMS.txt') -Encoding ASCII
+          Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath 'release/customer/AttendanceSystem-Customer-Package.zip' -Force
+
+      - name: Upload customer package
+        uses: actions/upload-artifact@v4
+        with:
+          name: AttendanceSystem-Customer-Package
+          path: |
+            release/customer/AttendanceSystem-Customer-Package.zip
+            release/customer/package/SHA256SUMS.txt
+          if-no-files-found: error
