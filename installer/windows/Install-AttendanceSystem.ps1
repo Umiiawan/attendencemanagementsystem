@@ -243,22 +243,63 @@ try {
     }
     if (-not $ready) { throw 'PostgreSQL did not become ready.' }
 
-    if ($freshDatabase) {
-        Write-InstallLog 'Creating the least-privilege application database role and database'
-        if ([string]::IsNullOrWhiteSpace($superuserPassword)) { throw 'The PostgreSQL superuser password is unavailable; cannot create the database.' }
+    if ($freshDatabase -or $null -eq $existing) {
+        Write-InstallLog 'Creating or resuming application database provisioning'
+
+        if ([string]::IsNullOrWhiteSpace($superuserPassword)) {
+            throw 'PostgreSQL superuser password is unavailable.'
+        }
+
         $env:PGPASSWORD = $superuserPassword
+
         try {
-            $roleExists = (& (Join-Path $PgBin 'psql.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname='$databaseUser'").Trim()
-            # Send the password-bearing SQL through stdin, never through the process command line.
-            $roleSql = if ($roleExists -eq '1') { "ALTER ROLE $databaseUser WITH LOGIN PASSWORD '$databasePassword';" } else { "CREATE ROLE $databaseUser WITH LOGIN PASSWORD '$databasePassword';" }
-            $roleSql | & (Join-Path $PgBin 'psql.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -v ON_ERROR_STOP=1 | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Could not create the application database role.' }
-            $dbExists = (& (Join-Path $PgBin 'psql.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$databaseName'").Trim()
-            if ($dbExists -ne '1') {
-                & (Join-Path $PgBin 'createdb.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -O $databaseUser $databaseName
-                if ($LASTEXITCODE -ne 0) { throw 'Could not create the application database.' }
+            $psql = Join-Path $PgBin 'psql.exe'
+
+            $dbResult = & $psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT COUNT(*) FROM pg_database WHERE datname='$databaseName'"
+
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Application database lookup failed.'
             }
-        } finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+
+            $dbExists = ([string]$dbResult).Trim()
+
+            if ($dbExists -eq '1' -and $null -eq $existing) {
+                throw 'Existing application database found without saved configuration. Manual recovery required.'
+            }
+
+            $roleResult = & $psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT COUNT(*) FROM pg_roles WHERE rolname='$databaseUser'"
+
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Application database role lookup failed.'
+            }
+
+            $roleExists = ([string]$roleResult).Trim()
+
+            if ($roleExists -eq '1') {
+                $roleSql = "ALTER ROLE $databaseUser WITH LOGIN PASSWORD '$databasePassword';"
+            } else {
+                $roleSql = "CREATE ROLE $databaseUser WITH LOGIN PASSWORD '$databasePassword';"
+            }
+
+            $roleSql | & $psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -v ON_ERROR_STOP=1 | Out-Null
+
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Could not create the application database role.'
+            }
+
+            if ($dbExists -eq '0') {
+                & (Join-Path $PgBin 'createdb.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -O $databaseUser $databaseName
+
+                if ($LASTEXITCODE -ne 0) {
+                    throw 'Could not create the application database.'
+                }
+            }
+
+            Write-InstallLog 'Application database provisioning completed'
+
+        } finally {
+            Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+        }
     }
 
     $connectionString = "Host=127.0.0.1;Port=$PostgresPort;Database=$databaseName;Username=$databaseUser;Password=$databasePassword"
@@ -383,5 +424,6 @@ try {
     exit 0
 } catch {
     Write-InstallLog ("ERROR: " + $_.Exception.Message)
+    Write-InstallLog ("Script line: " + $_.InvocationInfo.ScriptLineNumber)
     exit 1
 }
