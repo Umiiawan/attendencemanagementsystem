@@ -181,10 +181,27 @@ try {
         $superuserPassword = New-RandomSecret 32
         $pwFile = Join-Path $Secrets 'pg-initdb.pw'
         [System.IO.File]::WriteAllText($pwFile, $superuserPassword)
-        Protect-Path $pwFile $false
-        & (Join-Path $PgBin 'initdb.exe') -D $PgData -U postgres "--pwfile=$pwFile" --auth-host=scram-sha-256 --auth-local=scram-sha-256 -E UTF8 --locale=C | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL initdb failed.' }
-        Remove-Item -Path $pwFile -Force -ErrorAction SilentlyContinue
+        try {
+            Protect-Path $pwFile $false
+            $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            & icacls.exe $pwFile /grant:r ("*" + $currentSid + ":R") | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Could not grant temporary initdb password access.'
+            }
+
+            $initArgs = '-D "' + $PgData + '" -U postgres --pwfile="' + $pwFile + '" --auth-host=scram-sha-256 --auth-local=scram-sha-256 -E UTF8 --locale=C'
+
+            $initProcess = Start-Process -FilePath (Join-Path $PgBin 'initdb.exe') `
+                -ArgumentList $initArgs -NoNewWindow -Wait -PassThru `
+                -RedirectStandardOutput (Join-Path $Logs 'initdb-out.log') `
+                -RedirectStandardError (Join-Path $Logs 'initdb-err.log')
+
+            if ($initProcess.ExitCode -ne 0) {
+                throw "PostgreSQL initdb failed with exit code $($initProcess.ExitCode). See initdb-err.log."
+            }
+        } finally {
+            Remove-Item -LiteralPath $pwFile -Force -ErrorAction SilentlyContinue
+        }
         [System.IO.File]::WriteAllText($superuserFile, $superuserPassword)
         Protect-Path $superuserFile $false
     } else {
