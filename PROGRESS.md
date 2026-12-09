@@ -188,7 +188,7 @@ Status per workstream. `[x]` implemented and verified, `[~]` implemented but onl
 - [x] Fresh regression: Release build 0/0, `tsc` 0 errors, production frontend build, 83 unit, 33 integration,
       34/34 Sprint C browser, 7/7 Sprint D browser, 4 responsive viewports, offline localhost-only.
 - [ ] Windows publications stale and installer executable not compiled/verified (deferred to Sprint F).
-- [ ] Physical Hikvision verification; ZKTeco unsupported; access-schedule authoring and biometric enrolment absent.
+- [ ] Physical Hikvision/ZKTeco verification; ZKTeco read-only TCP pull implemented with simulated tests; access-schedule authoring and biometric enrolment absent.
 
 ## Sprint E — commercial licensing and vendor control
 
@@ -212,8 +212,8 @@ Status per workstream. `[x]` implemented and verified, `[~]` implemented but onl
 
 - [ ] Frontend screens for departments, shifts, users, settings, holiday calendars, punch policies (Phase 3).
 - [ ] Door-event ingestion and alarm generation; no producer writes `door_events` yet (Phase 2).
-- [ ] Hardware: ZKTeco driver is still a stub; Hikvision pull is unverified and cannot authenticate until device
-      credentials can be stored (Phase 2).
+- [ ] Hardware: ZKTeco read-only TCP pull is implemented with simulated tests; physical Hikvision/ZKTeco devices
+      remain unverified. ZKTeco employee/card/door writes are not implemented.
 - [ ] License is enforced by API middleware only; workers keep writing after expiry (Phase 2 decision needed).
 - [ ] Leave records and approved-leave status do not exist; `leave` is intentionally not produced.
 - [ ] Access-level/override evaluation and access-rule push to devices (Phase 2/3).

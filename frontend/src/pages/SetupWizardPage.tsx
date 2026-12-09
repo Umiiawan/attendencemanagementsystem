@@ -212,7 +212,7 @@ export function SetupWizardPage() {
               <FormGrid columns={2}>
                 <Input label="Device name" value={deviceForm.name} onChange={(event) => setDeviceForm({ ...deviceForm, name: event.target.value })} />
                 <Select label="Manufacturer" value={deviceForm.brand} onChange={(event) => setDeviceForm({ ...deviceForm, brand: event.target.value, protocol: event.target.value === 'hikvision' ? 'http' : 'tcp', port: event.target.value === 'hikvision' ? 80 : 4370 })}>
-                  <option value="hikvision">Hikvision (ISAPI)</option><option value="zkteco">ZKTeco (needs Windows SDK)</option>
+                  <option value="hikvision">Hikvision (ISAPI)</option><option value="zkteco">ZKTeco (TCP/IP)</option>
                 </Select>
               </FormGrid>
               <FormGrid columns={3}>
@@ -244,7 +244,7 @@ export function SetupWizardPage() {
               </div>
             </div>
             {current === 'finish' && completed && <p className="text-sm text-emerald-700">Setup completed on {new Date(state.data!.completedAt!).toLocaleString()}.</p>}
-            {current === 'device' && <p className="flex items-center gap-1 text-xs text-amber-700"><CircleAlert size={13} />ZKTeco remains unsupported in this build even if configured; the driver reports the missing SDK.</p>}
+            {current === 'device' && <p className="flex items-center gap-1 text-xs text-amber-700"><CircleAlert size={13} />ZKTeco supports read-only TCP/IP attendance pull; employee sync and door control remain unavailable.</p>}
           </div>
         </Card>
       </div>

@@ -168,7 +168,7 @@ environment is macOS, so every item below is **BLOCKED** here.
 | Repair installation preserves data/subscription | BLOCKED |
 | Upgrade installation preserves data/subscription | BLOCKED |
 | Uninstall preserves `C:\ProgramData\AttendanceSystem` | BLOCKED |
-| Physical Hikvision/ZKTeco | BLOCKED / unsupported |
+| Physical Hikvision/ZKTeco | BLOCKED / unverified |
 
 For each check, record the Windows version, installer SHA-256, event log entries, service states and
 `C:\ProgramData\AttendanceSystem\logs\install-*.log`. Do not mark an item PASS without the executed evidence.

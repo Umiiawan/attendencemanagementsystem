@@ -123,7 +123,7 @@ export function DevicesPage() {
       </div>
       {devices.isLoading && <Card className="p-6 text-sm text-slate-500">Loading devices…</Card>}
       {devices.isError && <ErrorState message={getErrorMessage(devices.error)} onRetry={() => void devices.refetch()} />}
-      {!devices.isLoading && !devices.isError && deviceItems.length === 0 && <Card><EmptyState title="No devices configured" description="Add a Hikvision ISAPI device. ZKTeco requires the Windows vendor SDK and is not usable in this build." /></Card>}
+      {!devices.isLoading && !devices.isError && deviceItems.length === 0 && <Card><EmptyState title="No devices configured" description="Add a Hikvision ISAPI or ZKTeco TCP/IP device. ZKTeco supports read-only attendance pull." /></Card>}
       {devices.data && deviceItems.length > 0 && <Pagination page={page} pageSize={12} total={devices.data.total} onPage={setPage} />}
 
       <Drawer open={Boolean(selected)} title={selected?.name ?? 'Device'} subtitle={selected ? `${selected.brand} · ${selected.ipAddress}:${selected.port}` : ''} onClose={() => setSelected(null)} width="max-w-3xl">
@@ -135,7 +135,7 @@ export function DevicesPage() {
           <FormGrid>
             <Input label="Device name" required maxLength={100} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
             <Select label="Manufacturer" value={form.brand} onChange={(event) => setForm({ ...form, brand: event.target.value, protocol: event.target.value === 'hikvision' ? 'http' : 'tcp', port: event.target.value === 'hikvision' ? 80 : 4370 })}>
-              <option value="hikvision">Hikvision (ISAPI)</option><option value="zkteco">ZKTeco (requires Windows SDK)</option>
+              <option value="hikvision">Hikvision (ISAPI)</option><option value="zkteco">ZKTeco (TCP/IP)</option>
             </Select>
           </FormGrid>
           <FormGrid>
@@ -258,7 +258,7 @@ function Credentials({ device, onChanged }: { device: DeviceRow; onChanged: () =
     <div className="space-y-4">
       <div className="rounded-xl border border-line bg-slate-50 p-3 text-xs text-slate-600">
         Credentials are write-only. {device.hasStoredCredentials ? 'Stored credentials are configured.' : 'No credentials are stored yet.'}
-        {device.brand === 'zkteco' && ' ZKTeco additionally requires its Windows COM SDK on the server.'}
+        {device.brand === 'zkteco' && ' ZKTeco uses the numeric communication key over TCP; username and password are not sent.'}
       </div>
       <FormGrid>
         <Input label="Username" autoComplete="off" value={username} onChange={(event) => setUsername(event.target.value)} />
@@ -285,7 +285,7 @@ function Capabilities({ device }: { device: DeviceRow }) {
             <StatusBadge status={supported ? 'active' : 'disabled'} label={supported ? 'Supported' : 'Not supported'} /></div>;
         })}
       </div>
-      {device.brand === 'zkteco' && <p className="text-xs text-rose-700">ZKTeco reports no capabilities in this build: the vendor SDK is not bundled and door control is unavailable. Do not treat the device as operational.</p>}
+      {device.brand === 'zkteco' && <p className="text-xs text-slate-500">ZKTeco supports read-only attendance pull. Employee/card writes and door control are not implemented; they remain disabled and are reported as unsupported.</p>}
       {list.length === 0 && <p className="text-xs text-slate-500">No capability report stored yet — run Diagnostics.</p>}
     </div>
   );
@@ -361,7 +361,7 @@ function EmployeeSyncPanel({ device }: { device: DeviceRow }) {
     <div className="space-y-4">
       <div className="rounded-xl border border-line bg-slate-50 p-3 text-xs text-slate-600">
         Employee records (and card references) are pushed to the device. Biometric templates are never stored here; enrol on the device itself.
-        {device.brand === 'zkteco' && ' ZKTeco employee synchronization is unavailable without the Windows SDK.'}
+        {device.brand === 'zkteco' && ' ZKTeco employee synchronization is not implemented; attendance is mapped from device user IDs.'}
       </div>
       <FormGrid>
         <Select label="Employee (optional)" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>

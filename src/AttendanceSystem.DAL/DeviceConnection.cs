@@ -7,7 +7,8 @@ public sealed record DeviceConnection(
     string? Username,
     string? Password,
     int TimeoutSeconds = 5,
-    string? TimeZone = null);
+    string? TimeZone = null,
+    string? CommunicationKey = null);
 
 public sealed record DeviceConnectionCheck(bool Connected, string Message, int? HttpStatusCode,
     AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode Code = AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode.None);

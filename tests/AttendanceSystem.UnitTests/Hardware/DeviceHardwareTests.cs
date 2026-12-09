@@ -78,18 +78,21 @@ public sealed class DeviceDriverFactoryTests
     }
 
     [Fact]
-    public async Task ZKTecoOnNonWindows_ReportsUnsupportedPlatformExplicitly()
+    public async Task ZKTecoUnsupportedCapabilities_AreExplicitAndNeverSynthetic()
     {
-        if (OperatingSystem.IsWindows()) return; // Windows path requires the vendor SDK; covered by docs.
         var driver = new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance);
-        driver.Capabilities.Should().Be(DeviceCapability.None);
-        var check = await driver.TestConnectionAsync(new DeviceConnection("192.168.1.10", 4370, "tcp", "admin", "pw"), default);
-        check.Connected.Should().BeFalse();
-        check.Code.Should().Be(DeviceErrorCode.UnsupportedPlatform);
-        var pull = await driver.PullPunchesAsync(new DeviceConnection("192.168.1.10", 4370, "tcp", null, null), DateTimeOffset.UtcNow, default);
-        pull.Succeeded.Should().BeFalse();
-        pull.IsSupported.Should().BeFalse();
-        pull.Code.Should().Be(DeviceErrorCode.UnsupportedPlatform);
+        driver.Capabilities.Should().HaveFlag(DeviceCapability.AttendanceEvents);
+        var connection = new DeviceConnection("127.0.0.1", 1, "tcp", null, null, 1);
+        var events = await driver.PullAccessEventsAsync(connection, DateTimeOffset.UtcNow, default);
+        events.Succeeded.Should().BeFalse();
+        events.IsSupported.Should().BeFalse();
+        events.Events.Should().BeEmpty();
+        var door = await driver.UnlockAsync(connection, 1, 3, default);
+        door.Succeeded.Should().BeFalse();
+        door.IsSupported.Should().BeFalse();
+        var user = await driver.SyncEmployeeAsync(connection, new DeviceUserRecord("1001", "Test"), default);
+        user.Succeeded.Should().BeFalse();
+        user.IsSupported.Should().BeFalse();
     }
 
     [Fact]

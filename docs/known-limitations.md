@@ -17,7 +17,10 @@
   sync, door status and confirmed door operations). No physical Hikvision device has been verified in this project.
   Firmware behavior, access-schedule template authoring, fingerprint/face enrolment and physical door control remain
   **unverified**.
-- **ZKTeco:** **unsupported** in this build. The vendor Windows SDK is not present and the driver is a stub.
+- **ZKTeco:** read-only TCP/IP attendance pull is implemented (port 4370) and tested against a simulated device only.
+  No physical ZKTeco model is verified. Firmware must support the buffered attendance-read commands; employee/card
+  writes, enrollment, door control and ADMS are not implemented. Device user IDs must match employee codes or records
+  are quarantined.
 - No physical door command has been executed against real hardware. Do not perform physical door commands without
   explicit owner/customer authorization and a safe test plan.
 - Network device credentials are encrypted at rest, but physical device compatibility cannot be inferred from

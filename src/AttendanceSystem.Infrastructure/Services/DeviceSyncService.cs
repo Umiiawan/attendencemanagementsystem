@@ -98,6 +98,10 @@ public sealed class DeviceSyncService(
                 var ingestion = await doorEvents.StoreAsync(device.Id, accessEvents.Events, cancellationToken);
                 doorStored = ingestion.Stored;
             }
+            else if (!accessEvents.IsSupported)
+            {
+                // A device may expose attendance but no access-control event stream (ZKTeco). That is not a failure.
+            }
             else if (code == DeviceErrorCode.None)
             {
                 code = accessEvents.Code;

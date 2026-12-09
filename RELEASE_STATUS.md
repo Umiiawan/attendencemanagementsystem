@@ -30,7 +30,7 @@ Last updated: 8 December 2026 (Sprint G).
   placeholder.
 - **Windows acceptance:** clean offline installation, owner activation, admin signup, login, dashboard, employee,
   reports, expiry/renewal, restart/reboot, LAN access, repair/upgrade and uninstall preservation are **BLOCKED**.
-- **Physical hardware:** Hikvision physical devices and door commands are unverified; ZKTeco is unsupported. No
+- **Physical hardware:** Hikvision physical devices and door commands are unverified; ZKTeco TCP pull is code-complete but physically unverified. No
   physical door command was performed.
 - The interactive `owner-credential set` prompt was not executed in the sandbox (PTY creation blocked); its BCrypt
   write/verify logic is covered by tests, and `owner-credential path` was executed from the macOS publication.
@@ -99,7 +99,7 @@ Last updated: 8 December 2026 (Sprint G).
 - Windows installer executable: **not compiled or verified**. Windows runtime, clean installation, reboot, repair,
   upgrade preservation and the new owner-onboarding installer flow remain source-level only.
 - Physical Hikvision devices: code-level ISAPI implementation only.
-- ZKTeco: **unsupported**; vendor Windows SDK absent.
+- ZKTeco: read-only TCP/IP attendance pull implemented and simulated-transport tested; physical hardware and employee sync unverified.
 - Access-schedule template authoring and biometric enrolment over ISAPI: not implemented.
 - Leave records: not implemented.
 - Absolute tamper prevention on a customer-controlled machine: **not claimed**. A local administrator can modify the

@@ -93,7 +93,7 @@ function Credentials({ employeeId, canManage }: { employeeId: string; canManage:
             </li>
           ))}
         </ul>}
-      <p className="text-xs text-slate-500">Enrolment for fingerprint/face is executed by the device driver. ZKTeco requires its Windows SDK; Hikvision ISAPI enrolment is not implemented, so the driver reports that explicitly.</p>
+      <p className="text-xs text-slate-500">Fingerprint/face enrolment is not implemented for either driver; enroll on the reader. ZKTeco supports read-only attendance pull only.</p>
     </div>
   );
 }

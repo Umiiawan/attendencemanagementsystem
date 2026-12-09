@@ -19,5 +19,5 @@
 - [ ] Windows reboot, LAN access, repair, upgrade, uninstall preservation (BLOCKED: no Windows host)
 - [ ] Installer code signing (optional; not performed)
 - [ ] Physical Hikvision acceptance (unverified; no physical commands attempted)
-- [ ] ZKTeco support (unsupported; vendor SDK absent)
+- [ ] ZKTeco support (read-only TCP pull implemented; physical acceptance and employee sync not implemented)
 - [ ] Network-disabled runtime verification on Windows (BLOCKED)

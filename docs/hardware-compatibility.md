@@ -2,12 +2,13 @@
 
 ## Exact support statement for this release
 
-- **Supported in software (code-level, mocked transport tests only):** Hikvision ISAPI connection/info, paginated
+- **Supported in software (code-level, simulated transport tests only):** Hikvision ISAPI connection/info, paginated
   attendance and access events, employee/card synchronization, door status, and explicitly confirmed door commands.
-- **Unsupported:** ZKTeco. The vendor Windows SDK/COM component is absent; the driver reports `MissingSdk` on Windows
-  and `UnsupportedPlatform` elsewhere. Do not offer ZKTeco compatibility.
-- **Unverified:** physical Hikvision devices and firmware, physical door control, access-schedule template
-  authoring, fingerprint/face enrolment, and ZKTeco hardware. No physical door command was executed in this build.
+- **Supported in software (code-level, simulated TCP tests only):** ZKTeco TCP/IP connection, device information and
+  read-only attendance pull using the public command set (no vendor SDK).
+- **Unsupported in this build:** ZKTeco employee/card/door writes, enrollment, access-control events and ADMS push.
+- **Unverified:** physical Hikvision or ZKTeco devices and firmware, physical door control, access-schedule template
+  authoring, and fingerprint/face enrolment. No physical device command was executed in this build.
 - **Not claimed:** any specific Hikvision model/firmware compatibility, vendor endorsement, or production go-live on
   hardware. Complete a written hardware acceptance plan with the customer before any physical door command.
 
@@ -40,16 +41,22 @@ Required: ISAPI enabled, an account with remote-control rights for door operatio
 application. Verified against documentation + mocked ISAPI responses only. **No firmware matrix can be claimed until
 phase 4 physical testing.**
 
-## ZKTeco (zkemkeeper / PullSDK)
+## ZKTeco (TCP/IP, port 4370)
 
 | Capability | Status |
 |---|---|
-| Everything | **SDK / Platform** |
+| Connection test / device info | Impl, Test (simulated TCP; name, serial, platform, MAC, firmware where returned) |
+| Attendance pull | Impl, Test (buffered command 1503/1504; record sizes 16/40; 16-byte records use numeric user ID) |
+| Communication key | Impl, Test (numeric key, CMD_AUTH handshake) |
+| Employee/card synchronization | Unsup (explicit `UnsupportedOperation`; no command sent) |
+| Door control/status, enrollment | Unsup (explicit; no command sent) |
+| Access-control events | Unsup (attendance logs are not access events) |
+| ADMS push | Unsup |
 
-The driver returns `MissingSdk` on Windows and `UnsupportedPlatform` elsewhere; it never reports success. Required for
-phase 4 on Windows: vendor redistributable, `zkemkeeper.dll` (COM, 32-bit) registered with `regsvr32`, matching x86
-build or 64-bit SDK build, service account permission to COM launch, device communication password configured. Vendor
-redistribution rights must be confirmed before bundling.
+Requires firmware supporting the buffered attendance-read commands, TCP enabled on port 4370, and a numeric
+communication key if configured. Records must carry the employee code as the device user ID; otherwise the existing
+ingestion quarantines them. No vendor SDK, COM registration, or proprietary binary is required or redistributed.
+No specific ZKTeco model or firmware version is claimed; physical hardware is **unverified**.
 
 ## Supported brands
 
@@ -60,8 +67,8 @@ redistribution rights must be confirmed before bundling.
 
 - Hikvision driver unchanged since Phase 4; digest authentication, pagination, vendor event identity and
   timestamp normalisation are covered by mocked transport tests. Physical firmware verification: **not performed**.
-- ZKTeco remains **SDK/Platform blocked**; the adapter reports `MissingSdk` on Windows without the vendor COM
-  component and `UnsupportedPlatform` elsewhere. Required files: `zkemkeeper.dll` (x86, registered with
-  `regsvr32`), matching bitness build, communication password configuration, redistribution rights confirmation.
+- ZKTeco has a read-only TCP/IP pull driver tested against a simulated transport. Old firmware that lacks the
+  buffered read commands is explicitly rejected rather than simulated. Employee/card/door writes, enrollment and
+  ADMS are not implemented. Physical hardware remains unverified.
 - Device destinations are now restricted to local networks by default; public addresses require an explicit
   administrator opt-in (`Devices:AllowPublicAddresses`), hostnames require `Devices:AllowedHostnames`.

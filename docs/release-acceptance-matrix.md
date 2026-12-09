@@ -17,7 +17,7 @@ failed; BLOCKED = cannot be executed in this environment; NOT IMPLEMENTED = no c
 | G8 | Windows clean install/activation/signup/login/employee/reports | BLOCKED | No Windows runtime |
 | G9 | Windows restart/reboot/LAN/repair/upgrade/uninstall | BLOCKED | No Windows runtime |
 | G10 | Customer package with installer | PARTIAL | Staging folder with PDFs/docs/checksums; installer intentionally absent |
-| G11 | Hardware acceptance | BLOCKED | No physical Hikvision; ZKTeco unsupported; no door commands attempted |
+| G11 | Hardware acceptance | BLOCKED | No physical Hikvision/ZKTeco; no door commands attempted |
 
 **Sprint G decision:** regression, publication, offline payload and installer source are complete. The actual
 installer executable and Windows acceptance remain BLOCKED; no production-readiness claim is made.
@@ -108,7 +108,7 @@ Executed on macOS with PostgreSQL 16, .NET 8, Chrome/Playwright Core and isolate
 | D19 | Windows installer executable | BLOCKED | Not compiled or verified (Sprint F) |
 | D20 | Windows runtime / clean install | BLOCKED | No Windows host |
 | D21 | Physical Hikvision verification | BLOCKED | No device available |
-| D22 | ZKTeco support | BLOCKED | Vendor Windows SDK absent; explicitly unsupported |
+| D22 | ZKTeco support | PARTIAL | Read-only TCP pull implemented and simulated tests pass; physical acceptance, employee sync and door control blocked |
 | D23 | Access-schedule authoring | NOT IMPLEMENTED | Capability flag informational only |
 | D24 | Biometric enrolment over ISAPI | NOT IMPLEMENTED | Enrol device-side; no templates stored |
 | D25 | Leave records | NOT IMPLEMENTED | Approved leave never inferred |
@@ -128,7 +128,7 @@ production-ready.
 | 3 | Quarantine UI | PASS | Tab + reprocess action; build pass |
 | 4 | Employee/access selectors | FAIL | Access-level time-zone and employee filters added; access-level *apply* still uses employee IDs |
 | 5 | First-run wizard | PASS | `/setup` with persisted progress endpoints; build pass |
-| 6 | ZKTeco real integration | BLOCKED | Windows COM SDK absent; driver reports MissingSdk/UnsupportedPlatform |
+| 6 | ZKTeco real integration | PARTIAL | TCP pull code-complete; physical hardware unverified |
 | 7 | Hikvision integration | PASS | ISAPI driver + mocked transport tests; firmware not physically tested |
 | 8 | Physical hardware verification | BLOCKED | No device available |
 | 9 | Browser E2E tests | BLOCKED | No Playwright/browser automation; not installed |
@@ -173,7 +173,7 @@ Superseded by the Sprint D matrix above. Not production-ready.
 | 22 Backup/restore | PASS (Phase 5 drill) |
 | 23 Restored credential decryption | FAIL (not executed) |
 | 24 Hikvision physical | BLOCKED |
-| 25 ZKTeco | BLOCKED |
+| 25 ZKTeco | PARTIAL (pull; hardware unverified) |
 | 26 PDF manuals | BLOCKED |
 | 27 Security review | PASS (documented) |
 | 28 Release artifact verification | FAIL (installer/PDFs missing) |
