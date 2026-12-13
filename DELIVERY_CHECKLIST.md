@@ -20,4 +20,6 @@
 - [ ] Installer code signing (optional; not performed)
 - [ ] Physical Hikvision acceptance (unverified; no physical commands attempted)
 - [ ] ZKTeco support (read-only TCP pull implemented; physical acceptance and employee sync not implemented)
+- [x] Installer 1.1.0 preflight, resumable recovery, protected service configuration, diagnostics and build workflow
+- [ ] Actual Windows installer execution and Windows 10/11 acceptance (BLOCKED here; CI acceptance job implemented but not executed)
 - [ ] Network-disabled runtime verification on Windows (BLOCKED)

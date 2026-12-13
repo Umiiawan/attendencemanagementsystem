@@ -1,6 +1,6 @@
 # Windows installer source
 
-The Inno Setup script builds the **offline customer installer** for Windows x64. The executable can only be compiled
+The Inno Setup script builds the **offline customer installer 1.1.0** for Windows x64. The executable can only be compiled
 on Windows with Inno Setup 6. This repository contains the complete source, the offline PostgreSQL/VC++ payloads and
 a GitHub Actions workflow; the executable was not compiled in the macOS build environment.
 
@@ -74,9 +74,9 @@ documentation are omitted. Nothing is downloaded during customer installation.
 
 ## GitHub Actions
 
-Run the **windows-installer** workflow with the `OWNER_CREDENTIAL_HASH` secret. It builds the installer on a Windows
+Run the **windows-installer** workflow with the `OWNER_CREDENTIAL_HASH` secret and isolated `TEST_OWNER_CREDENTIAL`/`TEST_OWNER_CREDENTIAL_HASH` acceptance secrets. It builds the installer on a Windows
 runner, verifies the payload hashes and uploads `AttendanceSystem-Customer-Package`. See
-[../docs/windows-installer-build.md](../docs/windows-installer-build.md) for the full procedure and Windows acceptance
+[../docs/windows-installer-build.md](../docs/windows-installer-build.md) for the full procedure, Windows Server acceptance job and desktop Windows acceptance
 checklist.
 
 ## Code signing

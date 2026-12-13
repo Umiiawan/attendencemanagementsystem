@@ -6,6 +6,7 @@
 # Required owner verifier:
 #   OWNER_CREDENTIAL_HASH_PATH points to the BCrypt hash created by the software owner.
 $ErrorActionPreference = 'Stop'
+$script:InstallerVersion = '1.1.0'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Push-Location $root
 try {
@@ -16,15 +17,28 @@ try {
   $vcRedist = Join-Path $root 'installer\postgres\VC_redist.x64.exe'
   if (-not (Test-Path $pgZip)) { throw "Bundled PostgreSQL payload not found: $pgZip" }
   if (-not (Test-Path $vcRedist)) { throw "Bundled VC++ runtime not found: $vcRedist" }
+  foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1')) {
+    if (-not (Test-Path $script)) { throw "Installer helper script is missing: $script" }
+  }
+  Remove-Item 'release\customer\AttendanceSystem-Setup-x64.exe' -Force -ErrorAction SilentlyContinue
 
   Write-Host 'Publishing API, Worker and Setup (self-contained win-x64)...'
   Remove-Item -Path 'publish' -Recurse -Force -ErrorAction SilentlyContinue
   dotnet publish src/AttendanceSystem.Api/AttendanceSystem.Api.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o publish/api
+  if ($LASTEXITCODE -ne 0) { throw "API publish failed with exit code $LASTEXITCODE" }
   dotnet publish src/AttendanceSystem.Worker/AttendanceSystem.Worker.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o publish/worker
+  if ($LASTEXITCODE -ne 0) { throw "Worker publish failed with exit code $LASTEXITCODE" }
   dotnet publish tools/AttendanceSystem.Setup/AttendanceSystem.Setup.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -p:DefineConstants=CUSTOMER_BUILD -o publish/setup
+  if ($LASTEXITCODE -ne 0) { throw "Setup publish failed with exit code $LASTEXITCODE" }
 
   Write-Host 'Publishing frontend and copying it into the API web root...'
-  Push-Location frontend; npm ci; npm run build; Pop-Location
+  Push-Location frontend
+  try {
+    npm ci
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+    npm run build
+    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed with exit code $LASTEXITCODE" }
+  } finally { Pop-Location }
   New-Item -ItemType Directory -Force -Path 'publish\api\wwwroot' | Out-Null
   Copy-Item -Path 'frontend\dist\*' -Destination 'publish\api\wwwroot' -Recurse -Force
   if (-not (Test-Path 'publish\api\wwwroot\index.html')) { throw 'Frontend index.html was not copied into publish\api\wwwroot.' }
@@ -100,6 +114,8 @@ try {
 
   $artifact = Join-Path $root 'release\customer\AttendanceSystem-Setup-x64.exe'
   if (-not (Test-Path $artifact)) { throw 'Installer artifact was not produced.' }
+  $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($artifact).FileVersion
+  if ($version -ne '1.1.0.0') { throw "Installer version is '$version'; expected 1.1.0.0. Refusing to release an unidentifiable build." }
   Get-FileHash $artifact -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($_.Path)" } | Set-Content 'release\customer\SHA256SUMS.txt'
   Write-Host "Installer: $artifact"
   Write-Host ("Installer size: " + (Get-Item $artifact).Length + " bytes")

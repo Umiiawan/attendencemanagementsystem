@@ -4,10 +4,12 @@
 > and is activated by the software owner with a confidential credential. See
 > [commercial-license.md](commercial-license.md).
 
-> **Status:** the offline installer source, bundled PostgreSQL 16.10 payload, VC++ runtime and GitHub Actions
-> workflow are complete. The executable was **not compiled or executed in this macOS build environment**. Windows
-> installation, reboot, repair, upgrade and uninstall are **BLOCKED** until the Windows acceptance checklist in
-> the owner-facing Windows installer build/acceptance guide in the source release is completed. No Windows runtime claim is made here.
+> **Status (installer 1.1.0):** the offline installer source, bundled PostgreSQL 16.10 payload, VC++ runtime,
+> recovery/diagnostics logic and GitHub Actions build plus runtime-acceptance workflow are complete. The executable
+> was **not compiled or executed in this macOS build environment**. Windows installation, reboot, repair, upgrade,
+> uninstall and Windows 10/11 desktop acceptance remain **BLOCKED** until the workflow and desktop checklist in the
+> owner-facing Windows installer build/acceptance guide are actually executed. A GitHub Windows Server runner is
+> not a Windows 10/11 desktop.
 
 ## Requirements
 

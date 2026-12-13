@@ -3,6 +3,9 @@ name: windows-installer
 # Builds the offline Windows x64 installer on a Windows runner and uploads only the customer artifact.
 # Required repository secret:
 #   OWNER_CREDENTIAL_HASH  - the BCrypt hash created by the software owner on macOS (never the plaintext)
+# Required acceptance-test secrets (isolated test credential, never the production owner credential):
+#   TEST_OWNER_CREDENTIAL       - plaintext test-only activation credential
+#   TEST_OWNER_CREDENTIAL_HASH  - BCrypt hash of TEST_OWNER_CREDENTIAL
 # Optional repository secrets:
 #   VENDOR_PUBLIC_KEY_PEM  - legacy RSA public key (PEM) for existing signed .lic imports
 #   VENDOR_PROVIDER_NAME, VENDOR_SUPPORT_EMAIL, VENDOR_SUPPORT_PHONE, VENDOR_WHATSAPP, VENDOR_WEBSITE,
@@ -96,6 +99,13 @@ jobs:
           }
           if ($forbidden) { throw "Vendor/private material found in publish: $($forbidden.FullName -join ', ')" }
 
+      - name: Upload installer for Windows acceptance
+        uses: actions/upload-artifact@v4
+        with:
+          name: AttendanceSystem-Installer
+          path: release/customer/AttendanceSystem-Setup-x64.exe
+          if-no-files-found: error
+
       - name: Assemble customer package
         shell: pwsh
         run: |
@@ -124,4 +134,72 @@ jobs:
           path: |
             release/customer/AttendanceSystem-Customer-Package.zip
             release/customer/package/SHA256SUMS.txt
+          if-no-files-found: error
+
+  acceptance:
+    name: Windows Server runtime acceptance
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AttendanceSystem-Installer
+          path: acceptance-installer
+      - name: Require isolated test activation secrets
+        shell: pwsh
+        env:
+          TEST_OWNER_CREDENTIAL: ${{ secrets.TEST_OWNER_CREDENTIAL }}
+          TEST_OWNER_CREDENTIAL_HASH: ${{ secrets.TEST_OWNER_CREDENTIAL_HASH }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TEST_OWNER_CREDENTIAL) -or [string]::IsNullOrWhiteSpace($env:TEST_OWNER_CREDENTIAL_HASH)) {
+            throw 'BLOCKED: repository secrets TEST_OWNER_CREDENTIAL and TEST_OWNER_CREDENTIAL_HASH are required for acceptance. Never use the production owner credential.'
+          }
+      - name: Execute fresh install, repair, recovery and uninstall
+        shell: pwsh
+        env:
+          TEST_OWNER_CREDENTIAL: ${{ secrets.TEST_OWNER_CREDENTIAL }}
+          TEST_OWNER_CREDENTIAL_HASH: ${{ secrets.TEST_OWNER_CREDENTIAL_HASH }}
+        run: |
+          $installer = (Get-ChildItem -Path acceptance-installer -Filter 'AttendanceSystem-Setup-x64.exe' -Recurse | Select-Object -First 1).FullName
+          if (-not $installer) { throw 'Installer artifact was not downloaded.' }
+          ./installer/windows/Test-AttendanceSystemInstaller.ps1 -Installer $installer -OutputDir 'release/acceptance'
+      - name: Upload acceptance report and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-Acceptance-Report
+          path: release/acceptance
+          if-no-files-found: warn
+
+  release-gate:
+    name: Approved customer artifact
+    needs: [build, acceptance]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: AttendanceSystem-Customer-Package
+          path: package-artifact
+      - name: Verify package contains the installer and checksums
+        run: |
+          ZIP=$(find package-artifact -name AttendanceSystem-Customer-Package.zip -print -quit)
+          test -n "$ZIP"
+          unzip -l "$ZIP" | grep -q 'AttendanceSystem-Setup-x64.exe'
+          rm -rf extracted
+          mkdir extracted
+          unzip -q "$ZIP" -d extracted
+          test -f extracted/SHA256SUMS.txt
+          sed 's/\r$//' extracted/SHA256SUMS.txt > extracted/SHA256SUMS.lf
+          (cd extracted && sha256sum -c SHA256SUMS.lf)
+          cp "$ZIP" AttendanceSystem-Customer-Package.zip
+          cp extracted/SHA256SUMS.txt SHA256SUMS.txt
+      - name: Publish approved package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AttendanceSystem-Customer-Package-Approved
+          path: |
+            AttendanceSystem-Customer-Package.zip
+            SHA256SUMS.txt
           if-no-files-found: error

@@ -1,6 +1,6 @@
 # Windows installer build and acceptance
 
-The Windows installer is built on a **Windows x64** machine (or the provided GitHub Actions Windows runner). The
+The Windows installer **1.1.0** is built on a **Windows x64** machine (or the provided GitHub Actions Windows runner). The
 macOS build environment cannot produce or execute `AttendanceSystem-Setup-x64.exe`; this document is the exact
 procedure for the owner.
 
@@ -111,14 +111,18 @@ The workflow is `.github/workflows/windows-installer.yml`. It runs only on an au
 
 1. Create the owner hash on macOS as above.
 2. In the repository settings, add the secret `OWNER_CREDENTIAL_HASH` with the **BCrypt hash string** (not plaintext).
-3. Optionally add `VENDOR_PUBLIC_KEY_PEM` and the `VENDOR_*` branding secrets.
-4. Open **Actions → windows-installer → Run workflow** (or push a `v*` tag).
-5. Download the artifact **AttendanceSystem-Customer-Package**.
-6. Extract `AttendanceSystem-Customer-Package.zip` and verify `SHA256SUMS.txt`.
+3. Add isolated acceptance secrets `TEST_OWNER_CREDENTIAL` and `TEST_OWNER_CREDENTIAL_HASH`. Never use the production owner credential for testing.
+4. Optionally add `VENDOR_PUBLIC_KEY_PEM` and the `VENDOR_*` branding secrets.
+5. Open **Actions → windows-installer → Run workflow** (or push a `v*` tag).
+6. The `acceptance` job runs the generated installer on a clean Windows Server runner. It tests fresh installation, services, migrations, health, frontend, activation, administrator signup/login, repair, controlled interrupted-configuration recovery and uninstall data preservation.
+7. Download the approved artifact **AttendanceSystem-Customer-Package-Approved** only after the acceptance job passes. Extract and verify `SHA256SUMS.txt`.
 
 The workflow verifies the bundled PostgreSQL and VC++ payload hashes, writes the owner verifier to an ephemeral
 runner file, builds the installer, checks that it is a real >50 MB artifact, assembles the customer package, and
-uploads only that package. It does not upload source code to an external service.
+uploads only that package. It does not upload source code to an external service. The separate acceptance job
+replaces the installed verifier with the isolated test verifier before exercising activation; the production hash
+in the shipped installer is never used for the test. A Windows Server runner is **not** a Windows 10/11 desktop:
+desktop testing remains a required manual acceptance step.
 
 ## 4. Optional code signing
 
@@ -143,14 +147,21 @@ Then recompute `SHA256SUMS.txt`. Code signing is optional and was not performed 
 - Microsoft VC++ 2015-2022 x64 runtime: `installer/postgres/VC_redist.x64.exe`
 - SHA-256: `cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b`
 
-The install helper extracts PostgreSQL, runs `initdb`, configures localhost-only listening, registers the
-`AttendanceSystemPostgres` service, creates the least-privilege `attendance_app` role and `attendance` database, and
-starts the service. It then applies all migrations and creates the API/Worker services.
+The install helper validates the payload, extracts PostgreSQL, runs `initdb` with a temporary password file whose
+ACL is restricted to the elevated process, rewrites the managed localhost/port block idempotently, verifies SCRAM
+authentication, registers `AttendanceSystemPostgres` under `NT AUTHORITY\NetworkService` (LocalSystem fallback only
+if the service cannot start), and grants only the data-directory access the service needs. It creates the
+`attendance_app` role and `attendance` database independently, verifies the application login without altering an
+existing password, applies migrations, writes protected configuration, and creates API/Worker services with
+explicit content roots, PostgreSQL dependencies, automatic startup, restart recovery and least-privilege
+`NT AUTHORITY\LocalService` identities where possible. It does not report success until PostgreSQL, API and Worker
+are running, the API health endpoint returns 200, and the frontend and activation screen are reachable.
 
 ## 6. Windows acceptance checklist
 
-Run this on the Windows build machine or a clean Windows VM **before** shipping the installer. The current build
-environment is macOS, so every item below is **BLOCKED** here.
+The GitHub Actions acceptance job is implemented but **has not been executed in this macOS build environment**.
+Run it on the repository runner, then repeat the desktop checks on clean Windows 10 and Windows 11 x64 machines.
+The current build environment is macOS, so every item below is **BLOCKED** here until that execution evidence exists.
 
 | Check | Status in this environment |
 |---|---|
@@ -195,7 +206,9 @@ backups.
 ## 8. Troubleshooting
 
 - Install log: `C:\ProgramData\AttendanceSystem\logs\install-<timestamp>.log`.
-- Migration output: `...\logs\setup-out.log` / `setup-err.log`.
+- Sanitized diagnostic bundle: `...\logs\diagnostics-<timestamp>.zip`; failure summary: `...\logs\last-install-error.txt`.
+- Stage output/error logs: `...\logs\<stage>.out.log` and `<stage>.err.log`.
+- Migration/setup output: `...\logs\database-migrate.*` and `database-defaults.*`.
 - Service status: `Get-Service AttendanceSystemApi,AttendanceSystemWorker,AttendanceSystemPostgres`.
 - PostgreSQL readiness: `C:\AttendanceSystem\PostgreSQL\pgsql\bin\pg_isready.exe -h 127.0.0.1 -p <port>`.
 - API health: `http://localhost:<port>/health`; the actual URL is in the Start Menu shortcut and

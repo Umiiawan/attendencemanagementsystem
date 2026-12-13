@@ -2,12 +2,13 @@
 
 ## Verification status
 
-- The Windows installer source, offline PostgreSQL payload and GitHub Actions workflow are complete. The installer
-  executable was **not compiled in this build environment** (macOS, no Windows host). Compile it on Windows or with
-  the provided workflow, then complete the Windows acceptance checklist in
-  the owner-facing Windows installer build/acceptance guide in the source release.
-- Windows runtime, clean installation, reboot persistence, repair, upgrade and uninstall are **BLOCKED** until that
-  build and acceptance run exists. Do not claim them as verified before then.
+- Windows installer **1.1.0** source, offline payloads and the GitHub Actions build/acceptance workflow are complete.
+  The installer executable was **not compiled or executed in this macOS build environment**. The workflow includes
+  fresh install, repair, controlled interrupted-configuration recovery and uninstall data-preservation tests, but
+  those tests have **not run here**.
+- Windows runtime, clean installation, reboot persistence, repair, upgrade and uninstall remain **BLOCKED** until
+  the Windows Server runner and clean Windows 10/11 desktop acceptance runs exist. A GitHub Windows Server runner is
+  not a substitute for a Windows 10/11 desktop test. Do not claim production readiness before then.
 - The checkout has verified the backend, PostgreSQL, browser workflows and licensing on macOS. Those results do not
   prove Windows runtime behavior.
 

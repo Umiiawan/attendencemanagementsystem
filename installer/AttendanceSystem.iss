@@ -2,7 +2,7 @@
 ; Customer installer: bundles the self-contained API/Worker/Setup, the SPA, PostgreSQL 16.10 x64 and the VC++ runtime.
 ; It installs only the BCrypt verifier of the owner activation credential, never the plaintext credential.
 #define AppName "Attendance System"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 #define AppPublisher "Attendance System"
 #define ApiPort "5000"
 #define PgVersion "16.10"
@@ -11,6 +11,7 @@
 AppId={{9C1F0B44-6D2A-4D77-9F4B-2F0C1A6E8D31}
 AppName={#AppName}
 AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
 AppComments=Offline attendance, access control and commercial subscription.
 DefaultDirName=C:\AttendanceSystem
@@ -30,9 +31,13 @@ CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\Api\AttendanceSystem.Api.exe
 UninstallDisplayName={#AppName} {#AppVersion}
+VersionInfoVersion=1.1.0.0
+VersionInfoProductVersion=1.1.0.0
+VersionInfoDescription=Offline Windows x64 installer
 LicenseFile=..\LICENSE
 InfoBeforeFile=windows\BeforeInstall.txt
 SetupLogging=yes
+Uninstallable=yes
 ; SignTool is intentionally not configured here. Sign the finished installer with the vendor's code-signing
 ; certificate on the Windows build machine. Never place a signing private key in the repository or installer.
 ; Repair/upgrade preserves C:\ProgramData\AttendanceSystem (database, subscription, secrets, logs, backups).
@@ -57,8 +62,9 @@ Source: "..\installer\postgres\VC_redist.x64.exe"; DestDir: "{app}\Installers"; 
 ; Installer helper scripts (no secrets are passed to them).
 Source: "..\installer\windows\Install-AttendanceSystem.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
 Source: "..\installer\windows\Uninstall-AttendanceSystem.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
+Source: "..\installer\windows\Prepare-AttendanceSystem.ps1"; Flags: dontcopy
 ; Owner activation verifier only. The plaintext credential is never built or shipped.
-Source: "..\publish\secrets\owner-credential.hash"; DestDir: "{commonappdata}\AttendanceSystem\secrets"; DestName: "owner-credential.hash"; Flags: ignoreversion uninsneveruninstall; Permissions: system-full admins-full
+Source: "..\publish\secrets\owner-credential.hash"; DestDir: "{commonappdata}\AttendanceSystem\secrets"; DestName: "owner-credential.hash"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall; Permissions: system-full admins-full
 ; Documentation and commercial terms.
 Source: "..\docs\hardware-compatibility.md"; DestDir: "{app}\Docs"; Flags: ignoreversion
 Source: "..\docs\known-limitations.md"; DestDir: "{app}\Docs"; Flags: ignoreversion
@@ -104,6 +110,39 @@ var
 function PowerShellPath: String;
 begin
   Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+end;
+
+function InitializeSetup(): Boolean;
+var
+  FreeMB, TotalMB: Cardinal;
+begin
+  Result := True;
+  if RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') or
+     RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') or
+     RegValueExists(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager', 'PendingFileRenameOperations') then
+  begin
+    MsgBox('Windows is waiting for a restart. Restart the computer, then run this installer again.', mbError, MB_OK);
+    Result := False;
+    exit;
+  end;
+  if GetSpaceOnDisk(ExpandConstant('{sd}'), True, FreeMB, TotalMB) and (FreeMB < 3072) then
+  begin
+    MsgBox('At least 3 GB of free space is required on the system drive. Free space and retry.', mbError, MB_OK);
+    Result := False;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+  Params: String;
+begin
+  Result := '';
+  NeedsRestart := False;
+  ExtractTemporaryFile('Prepare-AttendanceSystem.ps1');
+  Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\Prepare-AttendanceSystem.ps1') + '"';
+  if (not Exec(PowerShellPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+    Result := 'The existing Attendance System services could not be stopped. Restart Windows and retry; no data was changed.';
 end;
 
 function StopService(ServiceName: String): Boolean;
@@ -162,8 +201,10 @@ begin
     begin
       InstallFailed := True;
       MsgBox('Installation did not complete (exit code ' + IntToStr(ResultCode) + ').' + #13#10 +
-        'The database and services were not fully configured. See the log in C:\ProgramData\AttendanceSystem\logs ' +
-        'and correct the reported issue before retrying.', mbError, MB_OK);
+        'No success was reported. Diagnostics were written under:' + #13#10 +
+        ExpandConstant('{commonappdata}\AttendanceSystem\logs') + #13#10 +
+        'Setup log: ' + ExpandConstant('{log}') + #13#10 +
+        'Correct the reported issue, then run this installer again. Existing data is preserved.', mbError, MB_OK);
     end;
   end;
 end;

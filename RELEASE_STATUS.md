@@ -1,7 +1,14 @@
 # Release status
 
-**Classification: PILOT RELEASE CANDIDATE — Windows installer blocked. Not production-ready.**
-Last updated: 8 December 2026 (Sprint G).
+**Classification: PILOT RELEASE CANDIDATE — installer 1.1.0 source hardened; Windows execution still blocked. Not production-ready.**
+Last updated: 13 December 2026 (Sprint I).
+
+## Sprint I installer stabilization
+
+- Installer version **1.1.0**; Initdb password-file ACL rewritten under a protected temporary directory, atomic resumable state, protected DB/JWT credential persistence, idempotent PostgreSQL port/SCRAM settings, and independent cluster/service/role/database/config/schema recovery.
+- Added Windows/admin/disk/pending-reboot/port/existing-service/path/VC++ preflight, service content roots, PostgreSQL dependency/recovery policies, LocalService/NetworkService permissions, API health/Worker checks, sanitized diagnostics and actionable recovery errors.
+- Added GitHub Actions runtime acceptance (fresh install, repair, interrupted-configuration recovery, uninstall data preservation) with isolated test activation secrets. **The workflow has not been executed in this macOS environment. A GitHub Windows Server runner is not a Windows 10/11 desktop.**
+- No installer executable was compiled here. Windows runtime, reboot persistence, desktop acceptance and physical hardware remain BLOCKED.
 
 ## Verified in Sprint G (Windows release engineering)
 

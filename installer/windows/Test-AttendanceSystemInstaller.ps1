@@ -1,0 +1,221 @@
+# Windows acceptance test. Runs on a disposable GitHub Windows Server runner as Administrator.
+# It never uses the production owner credential; TEST_OWNER_CREDENTIAL and TEST_OWNER_CREDENTIAL_HASH must be
+# isolated test secrets. No credential, password or token is written to the report.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$Installer,
+    [string]$AppDir = 'C:\AttendanceSystem',
+    [string]$DataDir = 'C:\ProgramData\AttendanceSystem',
+    [string]$OutputDir = 'release\acceptance'
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+$script:Results = New-Object System.Collections.Generic.List[object]
+$script:Token = $null
+$script:AdminUser = 'acceptance-admin'
+$script:AdminPassword = 'Acc-' + [Guid]::NewGuid().ToString('N') + '!aA1'
+
+function Record([string]$Name, [string]$Status, [string]$Detail = '') {
+    $script:Results.Add([pscustomobject]@{ name = $Name; status = $Status; detail = $Detail; at = (Get-Date).ToString('o') })
+    Write-Host "[$Status] $Name $Detail"
+}
+
+function Get-AppPort {
+    $urlFile = Join-Path $DataDir 'install-url.txt'
+    if (-not (Test-Path $urlFile)) { throw 'install-url.txt is missing.' }
+    $url = (Get-Content -LiteralPath $urlFile -Raw).Trim()
+    $match = [regex]::Match($url, ':(\d+)/')
+    if (-not $match.Success) { throw 'The installed application port could not be read.' }
+    return [int]$match.Groups[1].Value
+}
+
+function Wait-Health([int]$Port) {
+    for ($i = 0; $i -lt 120; $i++) {
+        try {
+            $r = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+            if ($r.StatusCode -eq 200) { return }
+        } catch { }
+        Start-Sleep -Seconds 1
+    }
+    throw "API health did not become ready on port $Port."
+}
+
+function Assert-Services {
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
+        $svc = Get-Service -Name $name -ErrorAction Stop
+        if ($svc.Status -ne 'Running') { throw "Service $name is $($svc.Status), expected Running." }
+    }
+}
+
+function Get-Connection {
+    $configPath = Join-Path $DataDir 'config\appsettings.Production.json'
+    if (-not (Test-Path $configPath)) { throw 'The protected application configuration is missing.' }
+    $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+    $builder = New-Object System.Data.Common.DbConnectionStringBuilder
+    $builder.ConnectionString = [string]$config.ConnectionStrings.Default
+    return [pscustomobject]@{
+        Host = [string]$builder['Host']; Port = [string]$builder['Port']; Database = [string]$builder['Database'];
+        User = [string]$builder['Username']; Password = [string]$builder['Password']
+    }
+}
+
+function Invoke-TestPsql([string]$Database, [string]$Sql, [string]$User, [string]$Password, [int]$Port) {
+    $psql = Join-Path $AppDir 'PostgreSQL\pgsql\bin\psql.exe'
+    if (-not (Test-Path $psql)) { throw 'psql.exe is missing after installation.' }
+    $old = $env:PGPASSWORD
+    $env:PGPASSWORD = $Password
+    try {
+        $out = $Sql | & $psql -h 127.0.0.1 -p $Port -U $User -d $Database -X -A -t -v ON_ERROR_STOP=1 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "psql failed with exit code $LASTEXITCODE" }
+        return (($out | Out-String).Trim())
+    } finally {
+        if ($null -eq $old) { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue } else { $env:PGPASSWORD = $old }
+    }
+}
+
+function Invoke-Install([string]$Label) {
+    $log = Join-Path $OutputDir ($Label + '-setup.log')
+    $proc = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log", '/TASKS="desktopicon,firewall"') -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { throw "$Label installer exit code $($proc.ExitCode). Setup log: $log" }
+    Record $Label PASS "exit 0"
+}
+
+function Test-Application([string]$Label) {
+    Assert-Services
+    $port = Get-AppPort
+    Wait-Health $port
+    $root = Invoke-WebRequest -Uri "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+    if ($root.StatusCode -ne 200) { throw 'Frontend did not return HTTP 200.' }
+    $onboarding = Invoke-WebRequest -Uri "http://127.0.0.1:$port/onboarding" -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+    if ($onboarding.StatusCode -ne 200) { throw 'Activation screen did not return HTTP 200.' }
+    Record "$Label-services" PASS
+    Record "$Label-health" PASS
+    Record "$Label-frontend" PASS
+    Record "$Label-activation-screen" PASS
+}
+
+function Assert-Shortcuts {
+    $desktopLink = Get-ChildItem -Path (Join-Path $env:PUBLIC 'Desktop') -Filter 'Attendance System*' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $desktopLink) { throw 'Desktop shortcut was not created.' }
+    if (Get-ChildItem -Path (Join-Path $env:PUBLIC 'Desktop') -Filter 'AttendanceSystem*.exe' -ErrorAction SilentlyContinue) { throw 'Application binaries were placed on the desktop.' }
+    $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Attendance System'
+    $startLink = Get-ChildItem -Path $startMenu -Filter 'Attendance System*' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $startLink) { throw 'Start Menu shortcut was not created.' }
+    Record 'shortcuts' PASS
+}
+
+function Set-TestOwnerHash {
+    if ([string]::IsNullOrWhiteSpace($env:TEST_OWNER_CREDENTIAL) -or [string]::IsNullOrWhiteSpace($env:TEST_OWNER_CREDENTIAL_HASH)) {
+        throw 'BLOCKED: TEST_OWNER_CREDENTIAL and TEST_OWNER_CREDENTIAL_HASH secrets are required. Never use the production owner credential.'
+    }
+    if ($env:TEST_OWNER_CREDENTIAL_HASH.Trim() -notmatch '^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$') { throw 'TEST_OWNER_CREDENTIAL_HASH is not a BCrypt hash.' }
+    $path = Join-Path $DataDir 'secrets\owner-credential.hash'
+    Set-Content -LiteralPath $path -Value $env:TEST_OWNER_CREDENTIAL_HASH.Trim() -Encoding ASCII -NoNewline
+    & icacls.exe $path /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-19:R' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not protect the test activation hash.' }
+    Restart-Service -Name 'AttendanceSystemApi' -Force -ErrorAction Stop
+    Wait-Health (Get-AppPort)
+}
+
+function Invoke-Activation([int]$Port) {
+    $body = @{ credential = $env:TEST_OWNER_CREDENTIAL; requestId = [Guid]::NewGuid().ToString() } | ConvertTo-Json
+    $response = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/public/onboarding/activate" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 20 -ErrorAction Stop
+    if ($null -eq $response) { throw 'Activation returned no response.' }
+    Record 'activation' PASS
+}
+
+function Invoke-AdminSignupAndLogin([int]$Port) {
+    $body = @{ fullName = 'Acceptance Administrator'; username = $script:AdminUser; password = $script:AdminPassword } | ConvertTo-Json
+    $created = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/public/onboarding/administrator" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 20 -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace([string]$created.token)) { throw 'Initial administrator signup did not return a session.' }
+    $loginBody = @{ username = $script:AdminUser; password = $script:AdminPassword } | ConvertTo-Json
+    $login = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Administrator login did not return a token.' }
+    $script:Token = [string]$login.token
+    Record 'admin-signup-login' PASS
+}
+
+function Assert-Database([string]$Label) {
+    $c = Get-Connection
+    $Port = [int]$c.Port
+    $migrations = Invoke-TestPsql $c.Database 'SELECT COUNT(*) FROM "__EFMigrationsHistory";' $c.User $c.Password $Port
+    $count = [int](($migrations -split "`r?`n")[-1].Trim())
+    if ($count -lt 1) { throw 'No migrations were applied.' }
+    $marker = Invoke-TestPsql $c.Database 'CREATE TABLE IF NOT EXISTS acceptance_marker (id integer primary key, note text); INSERT INTO acceptance_marker (id, note) VALUES (1, ''preserve'') ON CONFLICT (id) DO NOTHING; SELECT COUNT(*) FROM acceptance_marker;' $c.User $c.Password $Port
+    if (-not $marker.Contains('1')) { throw 'Acceptance marker query failed.' }
+    Record "$Label-migrations" PASS "$count migrations"
+    Record "$Label-database" PASS
+}
+
+function Cleanup-TestEnvironment {
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
+        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if ($null -ne $svc) { Stop-Service -Name $name -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; & sc.exe delete $name | Out-Null }
+    }
+    Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Attendance System API*' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $AppDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $DataDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$exitCode = 0
+try {
+    New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+    Write-Host ("Acceptance OS: " + (Get-CimInstance Win32_OperatingSystem).Caption + " build " + (Get-CimInstance Win32_OperatingSystem).BuildNumber)
+    Cleanup-TestEnvironment
+    Invoke-Install 'fresh-install'
+    Test-Application 'fresh'
+    Assert-Shortcuts
+    Assert-Database 'fresh'
+    $port = Get-AppPort
+    Set-TestOwnerHash
+    Invoke-Activation $port
+    Invoke-AdminSignupAndLogin $port
+
+    Invoke-Install 'repair-install'
+    Test-Application 'repair'
+    Assert-Database 'repair'
+    $loginBody = @{ username = $script:AdminUser; password = $script:AdminPassword } | ConvertTo-Json
+    $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Activation/admin state was not preserved by repair.' }
+    Record 'repair-preserves-activation-and-admin' PASS
+
+    # Controlled interrupted-configuration recovery: preserve the protected database password/state but remove the
+    # master config, then let the installer rebuild it without changing roles, passwords or customer data.
+    Stop-Service -Name 'AttendanceSystemApi' -Force -ErrorAction Stop
+    Stop-Service -Name 'AttendanceSystemWorker' -Force -ErrorAction Stop
+    $configPath = Join-Path $DataDir 'config\appsettings.Production.json'
+    Move-Item -LiteralPath $configPath -Destination ($configPath + '.removed-for-recovery-test') -Force
+    Invoke-Install 'recovery-install'
+    Test-Application 'recovery'
+    Assert-Database 'recovery'
+    $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Recovery did not preserve activation/admin state.' }
+    Record 'recovery-preserves-data' PASS
+
+    $uninstaller = Join-Path $AppDir 'unins000.exe'
+    if (-not (Test-Path $uninstaller)) { throw 'Uninstaller is missing.' }
+    $un = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+    if ($un.ExitCode -ne 0) { throw "Uninstaller exit code $($un.ExitCode)." }
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
+        if ($null -ne (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw "Service $name was not removed by uninstall." }
+    }
+    if (-not (Test-Path (Join-Path $DataDir 'PostgreSQL\data\PG_VERSION'))) { throw 'Uninstall removed the PostgreSQL data directory.' }
+    if (-not (Test-Path (Join-Path $DataDir 'config\appsettings.Production.json'))) { throw 'Uninstall removed protected customer configuration.' }
+    if (-not (Test-Path (Join-Path $DataDir 'secrets\owner-credential.hash'))) { throw 'Uninstall removed activation state.' }
+    Record 'uninstall-preserves-data' PASS
+    Record 'acceptance' PASS
+} catch {
+    $exitCode = 1
+    Record 'acceptance' FAIL ([string]$_.Exception.Message)
+    $diag = Join-Path $DataDir 'logs'
+    if (Test-Path $diag) { Copy-Item -Path (Join-Path $diag '*.zip') -Destination $OutputDir -ErrorAction SilentlyContinue }
+} finally {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $report = [pscustomobject]@{
+        runner = $env:RUNNER_NAME; image = $env:ImageOS; os = $os.Caption; build = [string]$os.BuildNumber;
+        started = $true; results = $script:Results; completedAt = (Get-Date).ToString('o')
+    }
+    $report | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $OutputDir 'windows-acceptance.json') -Encoding UTF8
+}
+exit $exitCode

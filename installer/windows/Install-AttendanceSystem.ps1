@@ -1,6 +1,6 @@
 # Attendance System offline Windows installer helper.
-# Runs from Inno Setup as Administrator. No secrets are accepted on the command line and none are written to the
-# install log. Secrets are generated locally and stored only in protected files under ProgramData.
+# Runs elevated from Inno Setup. It never accepts secrets on the command line and never logs passwords, JWT keys,
+# owner hashes or connection strings. Every stage is resumable; existing customer data is never recreated.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$AppDir,
@@ -13,15 +13,19 @@ param(
     [switch]$LaunchBrowser
 )
 
+Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$script:Stage = 'startup'
+$script:Secrets = New-Object System.Collections.Generic.List[string]
+$script:State = @{}
 
 $AppDir = [System.IO.Path]::GetFullPath($AppDir)
 $DataDir = [System.IO.Path]::GetFullPath($DataDir)
-$Secrets = Join-Path $DataDir 'secrets'
+$SecretsDir = Join-Path $DataDir 'secrets'
 $ConfigDir = Join-Path $DataDir 'config'
-$Logs = Join-Path $DataDir 'logs'
-$Backups = Join-Path $DataDir 'backups'
+$LogsDir = Join-Path $DataDir 'logs'
+$BackupsDir = Join-Path $DataDir 'backups'
 $PgRoot = Join-Path $AppDir 'PostgreSQL'
 $PgHome = Join-Path $PgRoot 'pgsql'
 $PgBin = Join-Path $PgHome 'bin'
@@ -30,23 +34,37 @@ $ApiDir = Join-Path $AppDir 'Api'
 $WorkerDir = Join-Path $AppDir 'Worker'
 $SetupDir = Join-Path $AppDir 'Setup'
 $ConfigPath = Join-Path $ConfigDir 'appsettings.Production.json'
-$InstallLog = Join-Path $Logs ('install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+$StatePath = Join-Path $ConfigDir 'install-state.json'
+$ConnectionSecretPath = Join-Path $SecretsDir 'database-password.txt'
+$JwtSecretPath = Join-Path $SecretsDir 'jwt.key'
+$SuperuserPath = Join-Path $SecretsDir 'postgres-superuser.txt'
+$OwnerHashPath = Join-Path $SecretsDir 'owner-credential.hash'
+$DeviceKeyPath = Join-Path $SecretsDir 'device-credentials.key'
+$InstallLog = Join-Path $LogsDir ('install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+$script:LogReady = $false
+$script:RebootRecommended = $false
 
-foreach ($dir in @($Secrets, $ConfigDir, $Logs, $Backups, (Join-Path $DataDir 'PostgreSQL'))) {
+foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, (Join-Path $DataDir 'PostgreSQL'))) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
 
+function Protect-LogText([string]$Text) {
+    foreach ($secret in $script:Secrets.ToArray()) {
+        if (-not [string]::IsNullOrEmpty($secret) -and $secret.Length -ge 8) { $Text = $Text.Replace($secret, '***') }
+    }
+    $Text = [regex]::Replace($Text, '(?im)\b(password|pwd|jwt[_-]?key|owner[_-]?credential|credential|secret)\s*[=:]\s*[^\s;]+', '$1=***')
+    $Text = [regex]::Replace($Text, '\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}', '***')
+    return $Text
+}
+
 function Write-InstallLog([string]$Message) {
-    $line = '[' + (Get-Date -Format 's') + '] ' + $Message
+    $line = '[' + (Get-Date -Format 'o') + '] [' + $script:Stage + '] ' + (Protect-LogText $Message)
     Add-Content -Path $InstallLog -Value $line -Encoding ASCII
     Write-Host $line
 }
 
-function Protect-Path([string]$Path, [bool]$IsDirectory) {
-    if (-not (Test-Path $Path)) { return }
-    $suffix = if ($IsDirectory) { ':(OI)(CI)F' } else { ':F' }
-    & icacls.exe $Path /inheritance:r /grant:r ('*S-1-5-18' + $suffix) ('*S-1-5-32-544' + $suffix) | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not restrict permissions on $Path." }
+function Add-Secret([string]$Value) {
+    if (-not [string]::IsNullOrEmpty($Value) -and -not $script:Secrets.Contains($Value)) { $script:Secrets.Add($Value) }
 }
 
 function New-RandomSecret([int]$Bytes) {
@@ -56,7 +74,39 @@ function New-RandomSecret([int]$Bytes) {
     return ([Convert]::ToBase64String($buffer)).Replace('+', '-').Replace('/', '_').TrimEnd('=')
 }
 
+function Protect-Path([string]$Path, [bool]$IsDirectory) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $suffix = if ($IsDirectory) { ':(OI)(CI)F' } else { ':F' }
+    & icacls.exe $Path /inheritance:r /grant:r ('*S-1-5-18' + $suffix) ('*S-1-5-32-544' + $suffix) | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not restrict permissions on $Path." }
+}
+
+function Grant-Sid([string]$Path, [bool]$IsDirectory, [string]$Sid, [string]$Rights) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $suffix = if ($IsDirectory) { ':(OI)(CI)' } else { '' }
+    & icacls.exe $Path /grant:r ('*' + $Sid + $suffix + ':' + $Rights) | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not grant $Rights to $Sid on $Path." }
+}
+
+function Write-ProtectedText([string]$Path, [string]$Text) {
+    [System.IO.File]::WriteAllText($Path, $Text, [System.Text.UTF8Encoding]::new($false))
+    Protect-Path $Path $false
+}
+
+function Read-JsonFile([string]$Path, [string]$Label) {
+    try {
+        $raw = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($raw)) { throw 'file is empty' }
+        $value = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $value) { throw 'file contains null JSON' }
+        return $value
+    } catch {
+        throw "$Label is unreadable at $Path. Do not delete it. Restore it from a backup or contact support. $($_.Exception.Message)"
+    }
+}
+
 function Merge-Json($Base, $Overlay) {
+    if ($null -eq $Overlay) { return }
     foreach ($property in $Overlay.PSObject.Properties) {
         $existing = $Base.PSObject.Properties[$property.Name]
         if ($null -ne $existing -and $existing.Value -is [pscustomobject] -and $property.Value -is [pscustomobject]) {
@@ -75,19 +125,130 @@ function Set-JsonProperty($Object, [string]$Name, $Value) {
     }
 }
 
-function Test-PortFree([int]$Port) {
-    if ($Port -le 0 -or $Port -gt 65535) { return $false }
+function Save-State {
+    if ($null -eq $script:State -or $script:State.Count -eq 0) { return }
+    $script:State['updatedAt'] = (Get-Date).ToString('o')
+    Write-ProtectedText $StatePath ($script:State | ConvertTo-Json -Depth 8)
+}
+
+function Set-Stage([string]$Name) { $script:Stage = $Name; Write-InstallLog "Stage started: $Name"; Save-State }
+function Complete-Stage([string]$Name) { $script:State[$Name] = 'complete'; Save-State; Write-InstallLog "Stage complete: $Name" }
+
+function Invoke-Captured([string]$Stage, [string]$FilePath, [string[]]$Arguments, [int[]]$AllowedExitCodes = @(0)) {
+    $safe = ($Stage -replace '[^A-Za-z0-9_.-]', '-')
+    $outPath = Join-Path $LogsDir ($safe + '.out.log')
+    $errPath = Join-Path $LogsDir ($safe + '.err.log')
+    $errTemp = Join-Path $env:TEMP ('attendance-stderr-' + [Guid]::NewGuid().ToString('N') + '.txt')
+    $text = ''
+    $errText = ''
+    $code = -1
+    try {
+        $output = & $FilePath @Arguments 2> $errTemp
+        $code = [int]$LASTEXITCODE
+        $text = Protect-LogText (($output | Out-String).Trim())
+        if (Test-Path $errTemp) { $errText = Protect-LogText ([string](Get-Content -LiteralPath $errTemp -Raw -ErrorAction SilentlyContinue)) }
+    } finally { Remove-Item -LiteralPath $errTemp -Force -ErrorAction SilentlyContinue }
+    [System.IO.File]::WriteAllText($outPath, $text, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($errPath, $errText, [System.Text.UTF8Encoding]::new($false))
+    Write-InstallLog "$Stage exit code $code"
+    if ($AllowedExitCodes -notcontains $code) {
+        throw "$Stage failed with exit code $code. See $outPath and the diagnostic bundle."
+    }
+    return [pscustomobject]@{ ExitCode = $code; Output = $text }
+}
+
+function Invoke-Process([string]$Stage, [string]$FilePath, [string]$Arguments, [int[]]$AllowedExitCodes = @(0)) {
+    $safe = ($Stage -replace '[^A-Za-z0-9_.-]', '-')
+    $outPath = Join-Path $LogsDir ($safe + '.out.log')
+    $errPath = Join-Path $LogsDir ($safe + '.err.log')
+    $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $outPath -RedirectStandardError $errPath
+    $code = [int]$process.ExitCode
+    foreach ($path in @($outPath, $errPath)) {
+        if (Test-Path $path) {
+            $raw = [string](Get-Content -LiteralPath $path -Raw -ErrorAction SilentlyContinue)
+            [System.IO.File]::WriteAllText($path, (Protect-LogText $raw), [System.Text.UTF8Encoding]::new($false))
+        }
+    }
+    Write-InstallLog "$Stage exit code $code"
+    if ($AllowedExitCodes -notcontains $code) {
+        throw "$Stage failed with exit code $code. See $outPath and $errPath."
+    }
+    return [pscustomobject]@{ ExitCode = $code; OutputPath = $outPath; ErrorPath = $errPath }
+}
+
+function Invoke-PsqlQuery([string]$Database, [string]$Sql, [string]$Stage, [string]$Password, [string]$User = 'postgres') {
+    $psql = Join-Path $PgBin 'psql.exe'
+    if (-not (Test-Path $psql)) { throw "psql.exe is missing: $psql" }
+    if ([string]::IsNullOrEmpty($Password)) { throw 'Database password is unavailable for psql.' }
+    Add-Secret $Password
+    $old = $env:PGPASSWORD
+    $env:PGPASSWORD = $Password
+    try {
+        $result = Invoke-Captured $Stage $psql @('-h', '127.0.0.1', '-p', [string]$PostgresPort, '-U', $User, '-d', $Database, '-v', 'ON_ERROR_STOP=1', '-tAc', $Sql)
+        $lines = @($result.Output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($lines.Count -eq 0) { return '' }
+        return [string]$lines[$lines.Count - 1]
+    } finally {
+        if ($null -eq $old) { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue } else { $env:PGPASSWORD = $old }
+    }
+}
+
+function Invoke-PsqlInput([string]$Database, [string]$Sql, [string]$Stage, [string]$Password, [string]$User = 'postgres') {
+    $psql = Join-Path $PgBin 'psql.exe'
+    if ([string]::IsNullOrEmpty($Password)) { throw 'Database password is unavailable for psql.' }
+    Add-Secret $Password
+    $old = $env:PGPASSWORD
+    $env:PGPASSWORD = $Password
+    try {
+        $output = $Sql | & $psql -h 127.0.0.1 -p $PostgresPort -U $User -d $Database -v ON_ERROR_STOP=1 2>&1
+        $code = [int]$LASTEXITCODE
+        $safePath = Join-Path $LogsDir (($Stage -replace '[^A-Za-z0-9_.-]', '-') + '.out.log')
+        [System.IO.File]::WriteAllText($safePath, (Protect-LogText (($output | Out-String).Trim())), [System.Text.UTF8Encoding]::new($false))
+        Write-InstallLog "$Stage exit code $code"
+        if ($code -ne 0) { throw "$Stage failed with exit code $code. See $safePath." }
+    } finally {
+        if ($null -eq $old) { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue } else { $env:PGPASSWORD = $old }
+    }
+}
+
+function Get-FreeSpaceMB([string]$Path) {
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($full.StartsWith('\\')) { throw 'Install and data paths must be on a local fixed disk, not a UNC share.' }
+    $root = [System.IO.Path]::GetPathRoot($full)
+    $drive = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $root.TrimEnd('\') + "'") -ErrorAction SilentlyContinue
+    if ($null -ne $drive -and $null -ne $drive.FreeSpace) { return [math]::Round([double]$drive.FreeSpace / 1MB) }
+    $letter = $root.TrimEnd('\').TrimEnd(':')
+    $psDrive = Get-PSDrive -Name $letter -ErrorAction SilentlyContinue
+    if ($null -ne $psDrive) { return [math]::Round([double]$psDrive.Free / 1MB) }
+    throw "Could not determine free disk space for $Path."
+}
+
+function Test-PendingReboot {
+    $keys = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+    )
+    foreach ($key in $keys) { if (Test-Path $key) { return $true } }
+    $pending = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
+    return ($null -ne $pending)
+}
+
+function Test-PortInUse([int]$Port) {
+    if ($Port -le 0 -or $Port -gt 65535) { return $true }
+    $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    if (@($listeners | Where-Object { $_.Port -eq $Port }).Count -gt 0) { return $true }
     $listener = $null
     try {
-        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
         $listener.Start()
-        return $true
-    } catch { return $false }
+        return $false
+    } catch { return $true }
     finally { if ($null -ne $listener) { try { $listener.Stop() } catch { } } }
 }
 
 function Find-FreePort([int]$Start, [int]$End) {
-    for ($port = $Start; $port -le $End; $port++) { if (Test-PortFree $port) { return $port } }
+    for ($port = $Start; $port -le $End; $port++) { if (-not (Test-PortInUse $port)) { return $port } }
     throw "No free TCP port found between $Start and $End."
 }
 
@@ -95,335 +256,517 @@ function Stop-ServiceIfPresent([string]$Name) {
     $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if ($null -eq $service) { return }
     Write-InstallLog "Stopping service $Name"
-    try { Stop-Service -Name $Name -Force -ErrorAction Stop } catch { Write-InstallLog "Service $Name was already stopped" }
-    $deadline = (Get-Date).AddSeconds(60)
-    while ((Get-Service -Name $Name -ErrorAction SilentlyContinue).Status -ne 'Stopped' -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 1
+    if ($service.Status -ne 'Stopped') {
+        Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue
+        try { $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90)) }
+        catch { throw "Service $Name did not stop within 90 seconds." }
     }
 }
 
-function Invoke-SetupTool([string]$Arguments) {
+function Remove-ServiceIfPresent([string]$Name) {
+    Stop-ServiceIfPresent $Name
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if ($null -eq $service) { return }
+    & sc.exe delete $Name | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not delete service $Name." }
+    $deadline = (Get-Date).AddSeconds(30)
+    while ($null -ne (Get-Service -Name $Name -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+    if ($null -ne (Get-Service -Name $Name -ErrorAction SilentlyContinue)) { throw "Service $Name is still registered after deletion." }
+}
+
+function Set-PostgresConfig {
+    $conf = Join-Path $PgData 'postgresql.conf'
+    $lines = @()
+    if (Test-Path $conf) { $lines = @(Get-Content -LiteralPath $conf) }
+    $marker = '# Attendance System installer settings'
+    $index = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -eq $marker) { $index = $i; break } }
+    if ($index -ge 0) { $kept = if ($index -eq 0) { @() } else { $lines[0..($index - 1)] } } else { $kept = $lines }
+    $managed = @(
+        '',
+        $marker,
+        "listen_addresses = 'localhost'",
+        "port = $PostgresPort",
+        'max_connections = 100',
+        'shared_buffers = 256MB',
+        'logging_collector = on',
+        "log_directory = 'log'",
+        "log_filename = 'postgresql-%Y-%m-%d.log'",
+        'log_rotation_age = 1d',
+        'log_truncate_on_rotation = on'
+    )
+    $text = (@($kept) + $managed) -join "`r`n"
+    [System.IO.File]::WriteAllText($conf, $text + "`r`n", [System.Text.UTF8Encoding]::new($false))
+    New-Item -ItemType Directory -Force -Path (Join-Path $PgData 'log') | Out-Null
+}
+
+function Assert-ScramAuthentication {
+    $hba = Join-Path $PgData 'pg_hba.conf'
+    if (-not (Test-Path $hba)) { throw "PostgreSQL pg_hba.conf is missing: $hba" }
+    $trust = @(Get-Content -LiteralPath $hba | Where-Object { $_ -match '^\s*(local|host|hostssl|hostnossl)\s+.*\s+(trust|md5|password)\s*$' })
+    if ($trust.Count -gt 0) {
+        throw 'The existing PostgreSQL cluster uses trust, md5 or cleartext password authentication. It was not modified. A DBA must restore SCRAM authentication, or restore the cluster from backup, then retry.'
+    }
+}
+
+function Read-State {
+    if (-not (Test-Path $StatePath)) { return }
+    try {
+        $obj = Read-JsonFile $StatePath 'Installation state'
+        foreach ($property in $obj.PSObject.Properties) { $script:State[$property.Name] = $property.Value }
+    } catch { Write-InstallLog ("Installation state is unreadable and will be rebuilt: " + $_.Exception.Message) }
+}
+
+function Invoke-SetupTool([string]$Arguments, [string]$Stage) {
     $setup = Join-Path $SetupDir 'AttendanceSystem.Setup.exe'
     if (-not (Test-Path $setup)) { throw "Setup tool not found: $setup" }
     Push-Location $SetupDir
+    try { Invoke-Process $Stage $setup $Arguments @(0) | Out-Null } finally { Pop-Location }
+}
+
+function New-DiagnosticBundle([string]$Message, [string]$Line, [string]$ErrorType) {
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $work = Join-Path $env:TEMP ('attendance-diagnostics-' + $stamp)
+    New-Item -ItemType Directory -Force -Path $work | Out-Null
     try {
-        $process = Start-Process -FilePath $setup -ArgumentList $Arguments -NoNewWindow -Wait -PassThru `
-            -RedirectStandardOutput (Join-Path $Logs 'setup-out.log') -RedirectStandardError (Join-Path $Logs 'setup-err.log')
-        if ($process.ExitCode -ne 0) { throw "Setup command '$Arguments' failed with exit code $($process.ExitCode). See $Logs." }
-    } finally { Pop-Location }
+        $summary = @(
+            'Attendance System installation diagnostics',
+            'Timestamp: ' + (Get-Date).ToString('o'),
+            'Stage: ' + $script:Stage,
+            'Error type: ' + $ErrorType,
+            'Error: ' + (Protect-LogText $Message),
+            'Script line: ' + $Line,
+            'AppDir: ' + $AppDir,
+            'DataDir: ' + $DataDir,
+            'OS: ' + [System.Environment]::OSVersion.VersionString,
+            '64-bit OS: ' + [System.Environment]::Is64BitOperatingSystem,
+            'Reboot recommended: ' + $script:RebootRecommended,
+            '',
+            'Services:'
+        )
+        foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
+            $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+            $summary += if ($null -eq $svc) { "  $name : not installed" } else { "  $name : $($svc.Status)" }
+        }
+        if ($script:State.ContainsKey('apiPort')) {
+            try {
+                $health = Invoke-WebRequest -Uri ("http://127.0.0.1:" + $script:State['apiPort'] + "/health") -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+                $summary += ('API health: HTTP ' + $health.StatusCode)
+            } catch { $summary += ('API health: unavailable (' + (Protect-LogText $_.Exception.Message) + ')') }
+        }
+        $summary | Set-Content -Path (Join-Path $work 'summary.txt') -Encoding UTF8
+        Get-ChildItem -Path $LogsDir -File -Filter '*.log' -ErrorAction SilentlyContinue | ForEach-Object {
+            $safe = Join-Path $work $_.Name
+            $text = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue
+            [System.IO.File]::WriteAllText($safe, (Protect-LogText ([string]$text)), [System.Text.UTF8Encoding]::new($false))
+        }
+        $pgLog = Join-Path $PgData 'log'
+        if (Test-Path $pgLog) {
+            Get-ChildItem -Path $pgLog -File -Filter '*.log' -ErrorAction SilentlyContinue | Select-Object -Last 3 | ForEach-Object {
+                $text = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue
+                [System.IO.File]::WriteAllText((Join-Path $work ('pg-' + $_.Name)), (Protect-LogText ([string]$text)), [System.Text.UTF8Encoding]::new($false))
+            }
+        }
+        $zip = Join-Path $LogsDir ('diagnostics-' + $stamp + '.zip')
+        Compress-Archive -Path (Join-Path $work '*') -DestinationPath $zip -Force
+        $last = @(
+            'Attendance System installation failed.',
+            'Stage: ' + $script:Stage,
+            'Error: ' + (Protect-LogText $Message),
+            'Diagnostics: ' + $zip,
+            'Do not delete C:\ProgramData\AttendanceSystem; it contains the database and activation state.'
+        )
+        [System.IO.File]::WriteAllText((Join-Path $LogsDir 'last-install-error.txt'), ($last -join "`r`n"), [System.Text.UTF8Encoding]::new($false))
+        return $zip
+    } catch {
+        Write-InstallLog ('Could not build the full diagnostic bundle: ' + $_.Exception.Message)
+        return ''
+    } finally {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 try {
     Protect-Path $DataDir $true
-    foreach ($dir in @($Secrets, $ConfigDir, $Logs, $Backups)) { Protect-Path $dir $true }
-    Write-InstallLog 'Attendance System installation started'
+    foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir)) { Protect-Path $dir $true }
+    [System.IO.File]::WriteAllText($InstallLog, '', [System.Text.UTF8Encoding]::new($false))
     Protect-Path $InstallLog $false
+    $script:LogReady = $true
+    Read-State
+    Set-Stage 'preflight'
+    Write-InstallLog 'Attendance System installer version 1.1.0 starting'
 
-    # Stop old services before replacing binaries or touching PostgreSQL.
-    Stop-ServiceIfPresent 'AttendanceSystemApi'
-    Stop-ServiceIfPresent 'AttendanceSystemWorker'
-    Stop-ServiceIfPresent 'AttendanceSystemPostgres'
-    # Remove old API/Worker registrations before deleting PostgreSQL, so no service dependency blocks it.
-    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) {
-        if ($null -ne (Get-Service -Name $name -ErrorAction SilentlyContinue)) {
-            & sc.exe delete $name | Out-Null
-            Start-Sleep -Seconds 2
-        }
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
+    if (-not $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Administrator privileges are required. Right-click the installer and choose Run as administrator.'
     }
-
-    Write-InstallLog 'Installing the Microsoft Visual C++ runtime (offline payload)'
-    if (Test-Path $VcRedist) {
-        $vc = Start-Process -FilePath $VcRedist -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
-        if (@(0, 1638, 3010) -notcontains $vc.ExitCode) { throw "Visual C++ runtime installation failed with exit code $($vc.ExitCode)." }
-    } else { throw "Bundled Visual C++ runtime not found: $VcRedist" }
-
-    if (-not (Test-Path (Join-Path $PgBin 'pg_ctl.exe'))) {
-        Write-InstallLog 'Extracting bundled PostgreSQL 16.10 for Windows x64'
-        Expand-Archive -Path $PostgresZip -DestinationPath $PgRoot -Force
+    if (-not [System.Environment]::Is64BitOperatingSystem) { throw 'A 64-bit Windows 10 or Windows 11 installation is required.' }
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+    if ($null -eq $os) { throw 'Windows version could not be detected.' }
+    $build = [int]$os.BuildNumber
+    if ($build -lt 17763) { throw "Windows build $build is not supported. Use Windows 10 1809 or later, or Windows 11 x64." }
+    if ([int]$os.ProductType -ne 1) { Write-InstallLog "Windows Server build $build detected: automation acceptance is supported, but customer support is Windows 10/11 x64." }
+    if (Test-PendingReboot) { throw 'Windows has a pending restart. Restart the computer, then run this installer again.' }
+    foreach ($path in @($AppDir, $DataDir)) {
+        if ($path -match '["|<>]') { throw "The path contains an unsupported character: $path" }
+        if ($path.Length -gt 180) { throw "The path is too long for reliable PostgreSQL and Windows service operation: $path" }
+        $free = Get-FreeSpaceMB $path
+        if ($free -lt 3072) { throw "At least 3 GB of free space is required at $path (found $free MB)." }
     }
-    if (-not (Test-Path (Join-Path $PgBin 'pg_ctl.exe'))) { throw 'PostgreSQL extraction did not produce pg_ctl.exe.' }
-    Remove-Item -Path $PostgresZip -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path (Join-Path $ApiDir 'AttendanceSystem.Api.exe'))) { throw 'API binaries are missing from the installation package.' }
+    if (-not (Test-Path (Join-Path $WorkerDir 'AttendanceSystem.Worker.exe'))) { throw 'Worker binaries are missing from the installation package.' }
+    if (-not (Test-Path (Join-Path $SetupDir 'AttendanceSystem.Setup.exe'))) { throw 'Setup tool is missing from the installation package.' }
+    if (-not (Test-Path $PostgresZip)) { throw "PostgreSQL payload is missing: $PostgresZip" }
+    if (-not (Test-Path $VcRedist)) { throw "Visual C++ runtime payload is missing: $VcRedist" }
+    $probe = Join-Path $DataDir ('write-test-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    [System.IO.File]::WriteAllText($probe, 'ok', [System.Text.UTF8Encoding]::new($false))
+    Remove-Item -LiteralPath $probe -Force
+    $otherPg = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)postgres|pgsql' -and $_.Name -ne 'AttendanceSystemPostgres' })
+    if ($otherPg.Count -gt 0) { Write-InstallLog ('Other PostgreSQL services detected; a free port will be selected: ' + (($otherPg | ForEach-Object { $_.Name }) -join ', ')) }
+    Complete-Stage 'preflight'
 
+    Set-Stage 'read-existing-configuration'
     $existing = $null
-    if (Test-Path $ConfigPath) {
-        Write-InstallLog 'Existing protected configuration found; preserving database, subscription and encryption keys'
-        $existing = Get-Content -Path $ConfigPath -Raw | ConvertFrom-Json
-    }
-
+    $preExistingConnectionSecret = Test-Path $ConnectionSecretPath
+    if (Test-Path $ConfigPath) { $existing = Read-JsonFile $ConfigPath 'Existing Attendance System configuration' }
     $databaseName = 'attendance'
     $databaseUser = 'attendance_app'
     $databasePassword = $null
     $jwtKey = $null
-    if ($null -ne $existing -and $null -ne $existing.ConnectionStrings -and -not [string]::IsNullOrWhiteSpace($existing.ConnectionStrings.Default)) {
+    if ($null -ne $existing -and $null -ne $existing.ConnectionStrings -and $null -ne $existing.ConnectionStrings.PSObject.Properties['Default'] -and -not [string]::IsNullOrWhiteSpace([string]$existing.ConnectionStrings.Default)) {
         $builder = New-Object System.Data.Common.DbConnectionStringBuilder
-        $builder.ConnectionString = $existing.ConnectionStrings.Default
-        $databaseName = [string]$builder['Database']
-        $databaseUser = [string]$builder['Username']
-        $databasePassword = [string]$builder['Password']
-        if ($PostgresPort -le 0) { $PostgresPort = [int]$builder['Port'] }
-        if ($ApiPort -le 0 -and -not [string]::IsNullOrWhiteSpace([string]$existing.ASPNETCORE_URLS)) {
+        $builder.ConnectionString = [string]$existing.ConnectionStrings.Default
+        if (-not [string]::IsNullOrWhiteSpace([string]$builder['Database'])) { $databaseName = ([string]$builder['Database']).Trim() }
+        if (-not [string]::IsNullOrWhiteSpace([string]$builder['Username'])) { $databaseUser = ([string]$builder['Username']).Trim() }
+        if (-not [string]::IsNullOrWhiteSpace([string]$builder['Password'])) { $databasePassword = [string]$builder['Password'] }
+        $parsedPort = 0
+        if ([int]::TryParse([string]$builder['Port'], [ref]$parsedPort) -and $parsedPort -gt 0) { $PostgresPort = $parsedPort }
+        if ($null -ne $existing.PSObject.Properties['ASPNETCORE_URLS']) {
             $match = [regex]::Match([string]$existing.ASPNETCORE_URLS, ':(\d+)')
             if ($match.Success) { $ApiPort = [int]$match.Groups[1].Value }
         }
-        if ($null -ne $existing.Jwt) { $jwtKey = [string]$existing.Jwt.Key }
+        if ($null -ne $existing.PSObject.Properties['Jwt'] -and $null -ne $existing.Jwt.PSObject.Properties['Key']) { $jwtKey = [string]$existing.Jwt.Key }
     }
+    if ($null -eq $databasePassword -and (Test-Path $ConnectionSecretPath)) { $databasePassword = (Get-Content -LiteralPath $ConnectionSecretPath -Raw).Trim() }
+    if ($null -eq $jwtKey -and (Test-Path $JwtSecretPath)) { $jwtKey = (Get-Content -LiteralPath $JwtSecretPath -Raw).Trim() }
+    if (-not [string]::IsNullOrEmpty($databasePassword) -and -not (Test-Path $ConnectionSecretPath)) { Write-ProtectedText $ConnectionSecretPath ($databasePassword + "`r`n") }
+    if (-not [string]::IsNullOrEmpty($jwtKey) -and -not (Test-Path $JwtSecretPath)) { Write-ProtectedText $JwtSecretPath ($jwtKey + "`r`n") }
+    if ($script:State.ContainsKey('databaseName') -and $databaseName -eq 'attendance') { $databaseName = [string]$script:State['databaseName'] }
+    if ($script:State.ContainsKey('databaseUser') -and $databaseUser -eq 'attendance_app') { $databaseUser = [string]$script:State['databaseUser'] }
+    if ($databaseName -notmatch '^[A-Za-z_][A-Za-z0-9_]{0,62}$') { throw "Database name is not a safe PostgreSQL identifier: $databaseName" }
+    if ($databaseUser -notmatch '^[A-Za-z_][A-Za-z0-9_]{0,62}$') { throw "Database user is not a safe PostgreSQL identifier: $databaseUser" }
+    if ($script:State.ContainsKey('pgPort') -and $PostgresPort -le 0) { $PostgresPort = [int]$script:State['pgPort'] }
+    if ($script:State.ContainsKey('apiPort') -and $ApiPort -le 0) { $ApiPort = [int]$script:State['apiPort'] }
 
+    Set-Stage 'stop-existing-services'
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) { Stop-ServiceIfPresent $name }
+    Stop-ServiceIfPresent 'AttendanceSystemPostgres'
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) { Remove-ServiceIfPresent $name }
+    Remove-ServiceIfPresent 'AttendanceSystemPostgres'
+    Complete-Stage 'stop-existing-services'
+
+    Set-Stage 'choose-ports'
     if ($PostgresPort -le 0) { $PostgresPort = Find-FreePort 5432 5440 }
+    elseif (Test-PortInUse $PostgresPort) { throw "PostgreSQL port $PostgresPort is used by another process. Close it or choose a different port in the saved configuration." }
     if ($ApiPort -le 0) { $ApiPort = Find-FreePort 5000 5010 }
-    if (-not (Test-PortFree $ApiPort)) { $ApiPort = Find-FreePort 5000 5010 }
-    if ($null -eq $databasePassword -or $databasePassword.Length -lt 16) { $databasePassword = New-RandomSecret 32 }
-    if ($null -eq $jwtKey -or $jwtKey.Length -lt 32) { $jwtKey = New-RandomSecret 64 }
+    elseif (Test-PortInUse $ApiPort) { throw "Application port $ApiPort is used by another process. Close it and retry; the saved port was not changed." }
+    $script:State['pgPort'] = $PostgresPort
+    $script:State['apiPort'] = $ApiPort
+    Save-State
+    Write-InstallLog "Selected PostgreSQL port $PostgresPort and application port $ApiPort"
+    Complete-Stage 'choose-ports'
 
-    $superuserFile = Join-Path $Secrets 'postgres-superuser.txt'
-    $freshDatabase = -not (Test-Path (Join-Path $PgData 'PG_VERSION'))
-    if ($freshDatabase) {
-        Write-InstallLog 'Initializing the bundled PostgreSQL data directory'
-        $superuserPassword = New-RandomSecret 32
-        $pwFile = Join-Path $Secrets 'pg-initdb.pw'
-        [System.IO.File]::WriteAllText($pwFile, $superuserPassword)
-        try {
-            Protect-Path $pwFile $false
-            $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-            & icacls.exe $pwFile /grant:r ("*" + $currentSid + ":R") | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                throw 'Could not grant temporary initdb password access.'
-            }
-
-            $initArgs = '-D "' + $PgData + '" -U postgres --pwfile="' + $pwFile + '" --auth-host=scram-sha-256 --auth-local=scram-sha-256 -E UTF8 --locale=C'
-
-            $initProcess = Start-Process -FilePath (Join-Path $PgBin 'initdb.exe') `
-                -ArgumentList $initArgs -NoNewWindow -Wait -PassThru `
-                -RedirectStandardOutput (Join-Path $Logs 'initdb-out.log') `
-                -RedirectStandardError (Join-Path $Logs 'initdb-err.log')
-
-            if ($initProcess.ExitCode -ne 0) {
-                throw "PostgreSQL initdb failed with exit code $($initProcess.ExitCode). See initdb-err.log."
-            }
-        } finally {
-            Remove-Item -LiteralPath $pwFile -Force -ErrorAction SilentlyContinue
-        }
-        [System.IO.File]::WriteAllText($superuserFile, $superuserPassword)
-        Protect-Path $superuserFile $false
+    Set-Stage 'visual-cpp-runtime'
+    $runtimePresent = (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140.dll')) -and (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140_1.dll')) -and (Test-Path (Join-Path $env:SystemRoot 'System32\msvcp140.dll'))
+    if ($runtimePresent) {
+        Write-InstallLog 'Microsoft Visual C++ runtime is already present; bundled installer will be skipped.'
     } else {
-        Write-InstallLog 'Existing PostgreSQL data directory preserved'
-        if (Test-Path $superuserFile) { $superuserPassword = (Get-Content -Path $superuserFile -Raw).Trim() }
+        $vc = Invoke-Process 'visual-cpp-runtime' $VcRedist '/install /quiet /norestart' @(0, 1638, 3010)
+        if ($vc.ExitCode -eq 3010) { $script:RebootRecommended = $true; Write-InstallLog 'Visual C++ runtime requires a restart; continuing because the runtime is installed.' }
     }
+    if (-not (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140.dll')) -or -not (Test-Path (Join-Path $env:SystemRoot 'System32\vcruntime140_1.dll')) -or -not (Test-Path (Join-Path $env:SystemRoot 'System32\msvcp140.dll'))) {
+        throw 'The Microsoft Visual C++ runtime is still missing after installation. Restart Windows and retry.'
+    }
+    Complete-Stage 'visual-cpp-runtime'
 
-    $postgresConf = Join-Path $PgData 'postgresql.conf'
-    $marker = '# Attendance System installer settings'
-    if (-not (Select-String -Path $postgresConf -Pattern $marker -SimpleMatch -Quiet)) {
-        Add-Content -Path $postgresConf -Encoding ASCII -Value @(
-            '',
-            $marker,
-            "listen_addresses = 'localhost'",
-            "port = $PostgresPort",
-            'max_connections = 100',
-            'shared_buffers = 256MB',
-            'logging_collector = on',
-            "log_directory = 'log'",
-            "log_filename = 'postgresql-%Y-%m-%d.log'",
-            'log_rotation_age = 1d',
-            'log_truncate_on_rotation = on'
-        )
+    Set-Stage 'postgres-extract'
+    $requiredPg = @('initdb.exe', 'pg_ctl.exe', 'psql.exe', 'pg_isready.exe', 'createdb.exe', 'postgres.exe', 'pg_controldata.exe')
+    $missing = @($requiredPg | Where-Object { -not (Test-Path (Join-Path $PgBin $_)) })
+    if ($missing.Count -gt 0) {
+        if (Test-Path $PgHome) { Remove-Item -LiteralPath $PgHome -Recurse -Force }
+        Expand-Archive -Path $PostgresZip -DestinationPath $PgRoot -Force
+        $missing = @($requiredPg | Where-Object { -not (Test-Path (Join-Path $PgBin $_)) })
+        if ($missing.Count -gt 0) { throw ('PostgreSQL extraction is incomplete; missing: ' + ($missing -join ', ')) }
     }
-    New-Item -ItemType Directory -Force -Path (Join-Path $PgData 'log') | Out-Null
+    if (-not (Test-Path (Join-Path $PgHome 'share\timezone'))) { throw 'Bundled PostgreSQL is missing its timezone data.' }
+    Complete-Stage 'postgres-extract'
+
+    Set-Stage 'postgres-cluster'
+    $freshDatabase = -not (Test-Path (Join-Path $PgData 'PG_VERSION'))
+    if ($freshDatabase -and (Test-Path $PgData)) {
+        $broken = $PgData + '.incomplete-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+        Write-InstallLog "An incomplete PostgreSQL data directory was found; preserving it at $broken"
+        Move-Item -LiteralPath $PgData -Destination $broken -Force
+    }
+    $superuserPassword = $null
+    if ($freshDatabase) {
+        $superuserPassword = New-RandomSecret 32
+        Add-Secret $superuserPassword
+        Write-ProtectedText $SuperuserPath ($superuserPassword + "`r`n")
+        $initTemp = Join-Path $env:TEMP ('attendance-initdb-' + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $initTemp | Out-Null
+        $pwFile = Join-Path $initTemp 'pw.txt'
+        try {
+            Protect-Path $initTemp $true
+            [System.IO.File]::WriteAllText($pwFile, $superuserPassword, [System.Text.UTF8Encoding]::new($false))
+            $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            Grant-Sid $pwFile $false $currentSid 'R'
+            if ([System.IO.File]::ReadAllText($pwFile) -ne $superuserPassword) { throw 'The temporary initdb password file is not readable by the elevated installer process.' }
+            $initArgs = '-D "' + $PgData + '" -U postgres --pwfile="' + $pwFile + '" --auth-host=scram-sha-256 --auth-local=scram-sha-256 -E UTF8 --locale=C'
+            $init = Invoke-Process 'postgres-initdb' (Join-Path $PgBin 'initdb.exe') $initArgs @(0)
+            if (-not (Test-Path (Join-Path $PgData 'PG_VERSION'))) { throw 'PostgreSQL initdb did not create PG_VERSION.' }
+        } finally {
+            Remove-Item -LiteralPath $initTemp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        if (-not (Test-Path $SuperuserPath)) { throw 'The existing PostgreSQL cluster is present but its protected superuser password is missing. Restore the file from a backup; the installer will not reset the database.' }
+        $superuserPassword = (Get-Content -LiteralPath $SuperuserPath -Raw).Trim()
+        Add-Secret $superuserPassword
+        $control = Invoke-Captured 'postgres-control-check' (Join-Path $PgBin 'pg_controldata.exe') @('-D', $PgData)
+        if ($control.ExitCode -ne 0) { throw 'The existing PostgreSQL cluster cannot be read. Restore the data directory from backup; it was not recreated.' }
+    }
+    Set-PostgresConfig
+    Assert-ScramAuthentication
     Protect-Path $PgData $true
+    Grant-Sid $PgData $true 'S-1-5-20' 'F'
+    Grant-Sid $PgRoot $true 'S-1-5-20' 'RX'
+    Grant-Sid $AppDir $false 'S-1-5-20' 'RX'
+    Grant-Sid $DataDir $false 'S-1-5-20' 'RX'
+    Grant-Sid (Join-Path $DataDir 'PostgreSQL') $false 'S-1-5-20' 'RX'
+    Complete-Stage 'postgres-cluster'
 
-    Write-InstallLog 'Registering the PostgreSQL service'
-    $pgService = Get-Service -Name 'AttendanceSystemPostgres' -ErrorAction SilentlyContinue
-    if ($null -ne $pgService) { & sc.exe delete AttendanceSystemPostgres | Out-Null; Start-Sleep -Seconds 2 }
-    & (Join-Path $PgBin 'pg_ctl.exe') register -N AttendanceSystemPostgres -D $PgData -S auto | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Could not register the PostgreSQL service.' }
-    Start-Service -Name 'AttendanceSystemPostgres'
-    $ready = $false
+    Set-Stage 'postgres-service'
+    $pgCtl = Join-Path $PgBin 'pg_ctl.exe'
+    $registered = $false
+    $networkArgs = '-N AttendanceSystemPostgres -D "' + $PgData + '" -S auto -U "NT AUTHORITY\NetworkService"'
+    $localSystemArgs = '-N AttendanceSystemPostgres -D "' + $PgData + '" -S auto'
+    try {
+        Invoke-Process 'register-postgres-network-service' $pgCtl $networkArgs | Out-Null
+        $registered = $true
+    } catch {
+        Write-InstallLog ('NetworkService registration failed; using LocalSystem: ' + $_.Exception.Message)
+    }
+    if (-not $registered) {
+        Invoke-Process 'register-postgres-local-system' $pgCtl $localSystemArgs | Out-Null
+    }
+    try { Start-Service -Name 'AttendanceSystemPostgres' -ErrorAction Stop }
+    catch {
+        Write-InstallLog ('PostgreSQL did not start under NetworkService; retrying under LocalSystem: ' + $_.Exception.Message)
+        Remove-ServiceIfPresent 'AttendanceSystemPostgres'
+        Invoke-Process 'register-postgres-local-system-retry' $pgCtl $localSystemArgs | Out-Null
+        Start-Service -Name 'AttendanceSystemPostgres' -ErrorAction Stop
+    }
+    $pgReady = $false
     for ($i = 0; $i -lt 60; $i++) {
-        & (Join-Path $PgBin 'pg_isready.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -q | Out-Null
-        if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+        $ready = Invoke-Captured 'postgres-readiness' (Join-Path $PgBin 'pg_isready.exe') @('-h', '127.0.0.1', '-p', [string]$PostgresPort, '-U', 'postgres') @(0, 1, 2)
+        if ($ready.ExitCode -eq 0) { $pgReady = $true; break }
         Start-Sleep -Seconds 1
     }
-    if (-not $ready) { throw 'PostgreSQL did not become ready.' }
+    if (-not $pgReady) { throw 'PostgreSQL did not become ready within 60 seconds. See the diagnostic bundle and PostgreSQL log.' }
+    Complete-Stage 'postgres-service'
 
-    if ($freshDatabase -or $null -eq $existing) {
-        Write-InstallLog 'Creating or resuming application database provisioning'
-
-        if ([string]::IsNullOrWhiteSpace($superuserPassword)) {
-            throw 'PostgreSQL superuser password is unavailable.'
-        }
-
+    Set-Stage 'database-provisioning'
+    if ($null -eq $superuserPassword -or $superuserPassword.Length -lt 8) { throw 'PostgreSQL superuser password is unavailable.' }
+    Grant-Sid $SecretsDir $false 'S-1-5-19' 'RX'
+    $quotedName = $databaseName.Replace("'", "''")
+    $quotedUser = $databaseUser.Replace("'", "''")
+    $dbExists = (Invoke-PsqlQuery 'postgres' "SELECT COUNT(*) FROM pg_database WHERE datname = '$quotedName'" 'database-lookup' $superuserPassword).Trim()
+    $roleExists = (Invoke-PsqlQuery 'postgres' "SELECT COUNT(*) FROM pg_roles WHERE rolname = '$quotedUser'" 'role-lookup' $superuserPassword).Trim()
+    if ($dbExists -eq '1' -and $null -eq $existing -and -not $preExistingConnectionSecret) {
+        throw 'An application database already exists but no protected configuration or password was found. Manual recovery is required; the installer will not overwrite the database.'
+    }
+    if ($null -eq $databasePassword -or $databasePassword.Length -lt 16) {
+        $databasePassword = New-RandomSecret 32
+        Write-ProtectedText $ConnectionSecretPath ($databasePassword + "`r`n")
+    }
+    Add-Secret $databasePassword
+    if ($roleExists -ne '1') {
+        $escapedPassword = $databasePassword.Replace("'", "''")
+        $roleIdent = '"' + $databaseUser.Replace('"', '""') + '"'
+        $roleSql = "CREATE ROLE $roleIdent LOGIN PASSWORD '$escapedPassword';"
+        Invoke-PsqlInput 'postgres' $roleSql 'database-role-create' $superuserPassword
+    }
+    if ($dbExists -ne '1') {
+        $old = $env:PGPASSWORD
         $env:PGPASSWORD = $superuserPassword
-
-        try {
-            $psql = Join-Path $PgBin 'psql.exe'
-
-            $dbResult = & $psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT COUNT(*) FROM pg_database WHERE datname='$databaseName'"
-
-            if ($LASTEXITCODE -ne 0) {
-                throw 'Application database lookup failed.'
-            }
-
-            $dbExists = ([string]$dbResult).Trim()
-
-            if ($dbExists -eq '1' -and $null -eq $existing) {
-                throw 'Existing application database found without saved configuration. Manual recovery required.'
-            }
-
-            $roleResult = & $psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -v ON_ERROR_STOP=1 -tAc "SELECT COUNT(*) FROM pg_roles WHERE rolname='$databaseUser'"
-
-            if ($LASTEXITCODE -ne 0) {
-                throw 'Application database role lookup failed.'
-            }
-
-            $roleExists = ([string]$roleResult).Trim()
-
-            if ($roleExists -eq '1') {
-                $roleSql = "ALTER ROLE $databaseUser WITH LOGIN PASSWORD '$databasePassword';"
-            } else {
-                $roleSql = "CREATE ROLE $databaseUser WITH LOGIN PASSWORD '$databasePassword';"
-            }
-
-            $roleSql | & $psql -h 127.0.0.1 -p $PostgresPort -U postgres -d postgres -v ON_ERROR_STOP=1 | Out-Null
-
-            if ($LASTEXITCODE -ne 0) {
-                throw 'Could not create the application database role.'
-            }
-
-            if ($dbExists -eq '0') {
-                & (Join-Path $PgBin 'createdb.exe') -h 127.0.0.1 -p $PostgresPort -U postgres -O $databaseUser $databaseName
-
-                if ($LASTEXITCODE -ne 0) {
-                    throw 'Could not create the application database.'
-                }
-            }
-
-            Write-InstallLog 'Application database provisioning completed'
-
-        } finally {
-            Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
-        }
+        try { Invoke-Captured 'database-create' (Join-Path $PgBin 'createdb.exe') @('-h', '127.0.0.1', '-p', [string]$PostgresPort, '-U', 'postgres', '-O', $databaseUser, $databaseName) | Out-Null }
+        finally { if ($null -eq $old) { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue } else { $env:PGPASSWORD = $old } }
     }
+    $appCheck = Invoke-PsqlQuery $databaseName 'SELECT 1' 'database-app-login-check' $databasePassword $databaseUser
+    if ($appCheck.Trim() -ne '1') { throw 'The application database login check failed. The existing database password was not changed. Restore the saved configuration or contact a PostgreSQL administrator.' }
+    $script:State['databaseName'] = $databaseName
+    $script:State['databaseUser'] = $databaseUser
+    Save-State
+    Complete-Stage 'database-provisioning'
 
-    $connectionString = "Host=127.0.0.1;Port=$PostgresPort;Database=$databaseName;Username=$databaseUser;Password=$databasePassword"
-    $ownerHashPath = Join-Path $Secrets 'owner-credential.hash'
-    $deviceKeyPath = Join-Path $Secrets 'device-credentials.key'
-    if (-not (Test-Path $deviceKeyPath)) {
-        $deviceKey = New-RandomSecret 32
-        [System.IO.File]::WriteAllText($deviceKeyPath, $deviceKey + "`r`n")
-        Protect-Path $deviceKeyPath $false
+    Set-Stage 'write-configuration'
+    if ($null -eq $jwtKey -or $jwtKey.Length -lt 32) {
+        $jwtKey = New-RandomSecret 64
+        Write-ProtectedText $JwtSecretPath ($jwtKey + "`r`n")
     }
-    if (-not (Test-Path $ownerHashPath)) {
-        if ($freshDatabase) { throw 'The owner activation credential hash was not installed. The software owner must provision it before building the installer.' }
-        Write-InstallLog 'WARNING: owner activation hash is missing; existing owner credential is preserved only if present.'
-    } else {
-        $ownerHash = (Get-Content -Path $ownerHashPath -Raw).Trim()
-        if ($ownerHash -notmatch '^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$') { throw 'The installed owner credential hash is not a valid BCrypt hash.' }
-        Protect-Path $ownerHashPath $false
-    }
+    Add-Secret $jwtKey
+    if (-not (Test-Path $OwnerHashPath)) { throw 'The owner activation credential hash is missing. The software owner must provision it before building the installer.' }
+    $ownerHash = (Get-Content -LiteralPath $OwnerHashPath -Raw).Trim()
+    if ($ownerHash -notmatch '^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$') { throw 'The installed owner credential hash is not a valid BCrypt hash.' }
+    Protect-Path $OwnerHashPath $false
+    Grant-Sid $OwnerHashPath $false 'S-1-5-19' 'R'
+    if (-not (Test-Path $DeviceKeyPath)) { Write-ProtectedText $DeviceKeyPath ((New-RandomSecret 32) + "`r`n") }
+    Grant-Sid $DeviceKeyPath $false 'S-1-5-19' 'R'
 
-    $apiConfig = Get-Content -Path (Join-Path $ApiDir 'appsettings.json') -Raw | ConvertFrom-Json
+    $apiConfig = Get-Content -LiteralPath (Join-Path $ApiDir 'appsettings.json') -Raw | ConvertFrom-Json
     $apiProductionPath = Join-Path $ApiDir 'appsettings.Production.json'
-    if (Test-Path $apiProductionPath) {
-        $apiOverlay = Get-Content -Path $apiProductionPath -Raw | ConvertFrom-Json
-        Merge-Json $apiConfig $apiOverlay
-    }
-    if ($null -eq $apiConfig.ConnectionStrings) { Set-JsonProperty $apiConfig 'ConnectionStrings' ([pscustomobject]@{}) }
+    if (Test-Path $apiProductionPath) { $overlay = Read-JsonFile $apiProductionPath 'API production template'; Merge-Json $apiConfig $overlay }
+    if ($null -eq $apiConfig.PSObject.Properties['ConnectionStrings'] -or $null -eq $apiConfig.ConnectionStrings) { Set-JsonProperty $apiConfig 'ConnectionStrings' ([pscustomobject]@{}) }
+    $csBuilder = New-Object System.Data.Common.DbConnectionStringBuilder
+    $csBuilder['Host'] = '127.0.0.1'
+    $csBuilder['Port'] = $PostgresPort
+    $csBuilder['Database'] = $databaseName
+    $csBuilder['Username'] = $databaseUser
+    $csBuilder['Password'] = $databasePassword
+    $connectionString = $csBuilder.ConnectionString
     Set-JsonProperty $apiConfig.ConnectionStrings 'Default' $connectionString
-    if ($null -eq $apiConfig.Jwt) { Set-JsonProperty $apiConfig 'Jwt' ([pscustomobject]@{}) }
+    if ($null -eq $apiConfig.PSObject.Properties['Jwt'] -or $null -eq $apiConfig.Jwt) { Set-JsonProperty $apiConfig 'Jwt' ([pscustomobject]@{}) }
     Set-JsonProperty $apiConfig.Jwt 'Key' $jwtKey
-    if ($null -eq $apiConfig.License) { Set-JsonProperty $apiConfig 'License' ([pscustomobject]@{}) }
-    Set-JsonProperty $apiConfig.License 'OwnerCredentialHashPath' $ownerHashPath
+    if ($null -eq $apiConfig.PSObject.Properties['License'] -or $null -eq $apiConfig.License) { Set-JsonProperty $apiConfig 'License' ([pscustomobject]@{}) }
+    Set-JsonProperty $apiConfig.License 'OwnerCredentialHashPath' $OwnerHashPath
     Set-JsonProperty $apiConfig.License 'AllowRemoteSignup' $false
-    # Preserve owner-approved license settings and branding on upgrade; the master config is the source of truth.
-    if ($null -ne $existing -and $null -ne $existing.License) {
+    if ($null -ne $existing -and $null -ne $existing.PSObject.Properties['License'] -and $null -ne $existing.License) {
         foreach ($name in @('PublicKeyPem', 'ProductName', 'WarningDays', 'GraceDays', 'HardwareId', 'AllowRemoteSignup')) {
             if ($null -ne $existing.License.PSObject.Properties[$name]) { Set-JsonProperty $apiConfig.License $name $existing.License.$name }
         }
     }
-    if ($null -ne $existing -and $null -ne $existing.Vendor) { Set-JsonProperty $apiConfig 'Vendor' $existing.Vendor }
-    if ($null -eq $apiConfig.Security) { Set-JsonProperty $apiConfig 'Security' ([pscustomobject]@{}) }
-    Set-JsonProperty $apiConfig.Security 'DeviceCredentialKeyPath' $deviceKeyPath
+    if ($null -ne $existing -and $null -ne $existing.PSObject.Properties['Vendor'] -and $null -ne $existing.Vendor) { Set-JsonProperty $apiConfig 'Vendor' $existing.Vendor }
+    if ($null -eq $apiConfig.PSObject.Properties['Security'] -or $null -eq $apiConfig.Security) { Set-JsonProperty $apiConfig 'Security' ([pscustomobject]@{}) }
+    Set-JsonProperty $apiConfig.Security 'DeviceCredentialKeyPath' $DeviceKeyPath
     Set-JsonProperty $apiConfig 'ASPNETCORE_URLS' "http://0.0.0.0:$ApiPort"
-    if ($null -ne $apiConfig.Serilog -and $null -ne $apiConfig.Serilog.WriteTo) {
-        foreach ($sink in @($apiConfig.Serilog.WriteTo)) { if ($sink.Name -eq 'File') { Set-JsonProperty $sink.Args 'path' (Join-Path $Logs 'api-.log') } }
+    if ($null -ne $apiConfig.PSObject.Properties['Serilog'] -and $null -ne $apiConfig.Serilog -and $null -ne $apiConfig.Serilog.PSObject.Properties['WriteTo']) {
+        foreach ($sink in @($apiConfig.Serilog.WriteTo)) { if ($null -ne $sink -and $null -ne $sink.PSObject.Properties['Name'] -and $sink.Name -eq 'File') { if ($null -eq $sink.PSObject.Properties['Args']) { Set-JsonProperty $sink 'Args' ([pscustomobject]@{}) }; Set-JsonProperty $sink.Args 'path' (Join-Path $LogsDir 'api-.log') } }
     }
-
-    $workerBasePath = Join-Path $WorkerDir 'appsettings.json'
-    $workerConfig = Get-Content -Path $workerBasePath -Raw | ConvertFrom-Json
-    if ($null -eq $workerConfig.ConnectionStrings) { Set-JsonProperty $workerConfig 'ConnectionStrings' ([pscustomobject]@{}) }
+    $workerConfig = Get-Content -LiteralPath (Join-Path $WorkerDir 'appsettings.json') -Raw | ConvertFrom-Json
+    if ($null -eq $workerConfig.PSObject.Properties['ConnectionStrings'] -or $null -eq $workerConfig.ConnectionStrings) { Set-JsonProperty $workerConfig 'ConnectionStrings' ([pscustomobject]@{}) }
     Set-JsonProperty $workerConfig.ConnectionStrings 'Default' $connectionString
-    if ($null -eq $workerConfig.Jwt) { Set-JsonProperty $workerConfig 'Jwt' ([pscustomobject]@{}) }
+    if ($null -eq $workerConfig.PSObject.Properties['Jwt'] -or $null -eq $workerConfig.Jwt) { Set-JsonProperty $workerConfig 'Jwt' ([pscustomobject]@{}) }
     Set-JsonProperty $workerConfig.Jwt 'Key' $jwtKey
-    if ($null -eq $workerConfig.License) { Set-JsonProperty $workerConfig 'License' ([pscustomobject]@{}) }
-    Set-JsonProperty $workerConfig.License 'OwnerCredentialHashPath' $ownerHashPath
+    if ($null -eq $workerConfig.PSObject.Properties['License'] -or $null -eq $workerConfig.License) { Set-JsonProperty $workerConfig 'License' ([pscustomobject]@{}) }
+    Set-JsonProperty $workerConfig.License 'OwnerCredentialHashPath' $OwnerHashPath
     Set-JsonProperty $workerConfig.License 'AllowRemoteSignup' $false
-    if ($null -eq $workerConfig.Security) { Set-JsonProperty $workerConfig 'Security' ([pscustomobject]@{}) }
-    Set-JsonProperty $workerConfig.Security 'DeviceCredentialKeyPath' $deviceKeyPath
-    if ($null -ne $workerConfig.Serilog -and $null -ne $workerConfig.Serilog.WriteTo) {
-        foreach ($sink in @($workerConfig.Serilog.WriteTo)) { if ($sink.Name -eq 'File') { Set-JsonProperty $sink.Args 'path' (Join-Path $Logs 'worker-.log') } }
+    if ($null -eq $workerConfig.PSObject.Properties['Security'] -or $null -eq $workerConfig.Security) { Set-JsonProperty $workerConfig 'Security' ([pscustomobject]@{}) }
+    Set-JsonProperty $workerConfig.Security 'DeviceCredentialKeyPath' $DeviceKeyPath
+    if ($null -ne $workerConfig.PSObject.Properties['Serilog'] -and $null -ne $workerConfig.Serilog -and $null -ne $workerConfig.Serilog.PSObject.Properties['WriteTo']) {
+        foreach ($sink in @($workerConfig.Serilog.WriteTo)) { if ($null -ne $sink -and $null -ne $sink.PSObject.Properties['Name'] -and $sink.Name -eq 'File') { if ($null -eq $sink.PSObject.Properties['Args']) { Set-JsonProperty $sink 'Args' ([pscustomobject]@{}) }; Set-JsonProperty $sink.Args 'path' (Join-Path $LogsDir 'worker-.log') } }
     }
+    $masterJson = $apiConfig | ConvertTo-Json -Depth 20
+    Write-ProtectedText $ConfigPath $masterJson
+    Write-ProtectedText (Join-Path $ApiDir 'appsettings.Production.json') $masterJson
+    Write-ProtectedText (Join-Path $WorkerDir 'appsettings.Production.json') ($workerConfig | ConvertTo-Json -Depth 20)
+    Grant-Sid $ConfigPath $false 'S-1-5-19' 'R'
+    Grant-Sid (Join-Path $ApiDir 'appsettings.Production.json') $false 'S-1-5-19' 'R'
+    Grant-Sid (Join-Path $WorkerDir 'appsettings.Production.json') $false 'S-1-5-19' 'R'
+    Grant-Sid $ConfigDir $true 'S-1-5-19' 'RX'
+    Grant-Sid $SecretsDir $false 'S-1-5-19' 'RX'
+    Grant-Sid $LogsDir $true 'S-1-5-19' 'M'
+    Grant-Sid $BackupsDir $true 'S-1-5-19' 'M'
+    Complete-Stage 'write-configuration'
 
-    $jsonOptions = @{ Depth = 20 }
-    $masterJson = $apiConfig | ConvertTo-Json @jsonOptions
-    [System.IO.File]::WriteAllText($ConfigPath, $masterJson, [System.Text.UTF8Encoding]::new($false))
-    Protect-Path $ConfigPath $false
-    [System.IO.File]::WriteAllText((Join-Path $ApiDir 'appsettings.Production.json'), $masterJson, [System.Text.UTF8Encoding]::new($false))
-    Protect-Path (Join-Path $ApiDir 'appsettings.Production.json') $false
-    [System.IO.File]::WriteAllText((Join-Path $WorkerDir 'appsettings.Production.json'), ($workerConfig | ConvertTo-Json @jsonOptions), [System.Text.UTF8Encoding]::new($false))
-    Protect-Path (Join-Path $WorkerDir 'appsettings.Production.json') $false
-
-    Write-InstallLog 'Applying database migrations and defaults'
+    Set-Stage 'database-migrations'
     $env:ConnectionStrings__Default = $connectionString
     try {
-        Invoke-SetupTool 'migrate'
-        Invoke-SetupTool 'configure-defaults'
+        Invoke-SetupTool 'migrate' 'database-migrate'
+        Invoke-SetupTool 'configure-defaults' 'database-defaults'
     } finally { Remove-Item Env:ConnectionStrings__Default -ErrorAction SilentlyContinue }
+    $migrationCount = (Invoke-PsqlQuery $databaseName 'SELECT COUNT(*) FROM "__EFMigrationsHistory"' 'migration-count' $databasePassword $databaseUser).Trim()
+    if ([int]$migrationCount -lt 1) { throw 'No Entity Framework migrations were applied.' }
+    Write-InstallLog "Applied migrations: $migrationCount"
+    Complete-Stage 'database-migrations'
 
-    Write-InstallLog 'Registering the API and Worker services'
-    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) {
-        $service = Get-Service -Name $name -ErrorAction SilentlyContinue
-        if ($null -ne $service) { & sc.exe delete $name | Out-Null; Start-Sleep -Seconds 2 }
-    }
+    Set-Stage 'services'
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) { Remove-ServiceIfPresent $name }
     $apiExe = Join-Path $ApiDir 'AttendanceSystem.Api.exe'
     $workerExe = Join-Path $WorkerDir 'AttendanceSystem.Worker.exe'
-    New-Service -Name 'AttendanceSystemApi' -BinaryPathName ('"' + $apiExe + '"') -DisplayName 'Attendance System API' -StartupType Automatic | Out-Null
-    New-Service -Name 'AttendanceSystemWorker' -BinaryPathName ('"' + $workerExe + '"') -DisplayName 'Attendance System Worker' -StartupType Automatic | Out-Null
-    & sc.exe config AttendanceSystemApi depend= AttendanceSystemPostgres | Out-Null
-    & sc.exe config AttendanceSystemWorker depend= AttendanceSystemPostgres | Out-Null
-    & sc.exe failure AttendanceSystemApi reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
-    & sc.exe failure AttendanceSystemWorker reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
+    $apiBinary = '"' + $apiExe + '" --contentRoot "' + $ApiDir + '"'
+    $workerBinary = '"' + $workerExe + '" --contentRoot "' + $WorkerDir + '"'
+    New-Service -Name 'AttendanceSystemApi' -BinaryPathName $apiBinary -DisplayName 'Attendance System API' -StartupType Automatic | Out-Null
+    New-Service -Name 'AttendanceSystemWorker' -BinaryPathName $workerBinary -DisplayName 'Attendance System Worker' -StartupType Automatic | Out-Null
     foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) {
-        New-ItemProperty -Path ("HKLM:\SYSTEM\CurrentControlSet\Services\" + $name) -Name Environment -PropertyType MultiString -Value @('ASPNETCORE_ENVIRONMENT=Production', 'DOTNET_ENVIRONMENT=Production') -Force | Out-Null
+        try {
+            Invoke-Process ("service-account-$name") 'sc.exe' ('config ' + $name + ' obj= "NT AUTHORITY\LocalService"') | Out-Null
+        } catch {
+            Write-InstallLog ("LocalService could not be configured for $name; using LocalSystem: " + $_.Exception.Message)
+            Invoke-Process ("service-account-fallback-$name") 'sc.exe' ('config ' + $name + ' obj= LocalSystem') | Out-Null
+        }
+        Invoke-Process ("service-dependency-$name") 'sc.exe' ('config ' + $name + ' depend= AttendanceSystemPostgres') | Out-Null
+        Invoke-Process ("service-recovery-$name") 'sc.exe' ('failure ' + $name + ' reset= 86400 actions= restart/5000/restart/5000/restart/5000') | Out-Null
+        Invoke-Process ("service-recovery-flag-$name") 'sc.exe' ('failureflag ' + $name + ' 1') | Out-Null
+        New-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -Name Environment -PropertyType MultiString -Value @('ASPNETCORE_ENVIRONMENT=Production', 'DOTNET_ENVIRONMENT=Production', "ASPNETCORE_URLS=http://0.0.0.0:$ApiPort") -Force | Out-Null
     }
-
-    Start-Service -Name 'AttendanceSystemApi'
-    Start-Service -Name 'AttendanceSystemWorker'
+    Grant-Sid $AppDir $true 'S-1-5-19' 'RX'
+    Grant-Sid $DataDir $false 'S-1-5-19' 'RX'
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) {
+        Start-Service -Name $name -ErrorAction Stop
+        $service = Get-Service -Name $name -ErrorAction Stop
+        try { $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(60)) } catch { throw "Service $name did not reach Running state." }
+    }
     $healthy = $false
     for ($i = 0; $i -lt 120; $i++) {
         try {
-            $response = Invoke-WebRequest -Uri ("http://127.0.0.1:" + $ApiPort + "/health") -UseBasicParsing -TimeoutSec 3
+            $response = Invoke-WebRequest -Uri ("http://127.0.0.1:" + $ApiPort + "/health") -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
             if ($response.StatusCode -eq 200) { $healthy = $true; break }
         } catch { }
         Start-Sleep -Seconds 1
     }
-    if (-not $healthy) { throw "The API did not become healthy on port $ApiPort. See $Logs." }
-
-    if ($OpenFirewall) {
-        $ruleName = "Attendance System API ($ApiPort)"
-        Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-        New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Action Allow -Protocol TCP -LocalPort $ApiPort -Profile Domain,Private | Out-Null
-        Write-InstallLog "Firewall rule added for TCP $ApiPort (Domain/Private profiles)"
+    if (-not $healthy) { throw "The API did not become healthy on port $ApiPort. See the diagnostic bundle." }
+    $frontend = Invoke-WebRequest -Uri ("http://127.0.0.1:" + $ApiPort + "/") -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+    if ($frontend.StatusCode -ne 200) { throw 'The frontend did not respond after installation.' }
+    $onboarding = Invoke-WebRequest -Uri ("http://127.0.0.1:" + $ApiPort + "/onboarding") -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop
+    if ($onboarding.StatusCode -ne 200) { throw 'The activation screen did not respond after installation.' }
+    $worker = $null
+    for ($i = 0; $i -lt 30; $i++) {
+        $worker = Get-Process -Name 'AttendanceSystem.Worker' -ErrorAction SilentlyContinue
+        if ($null -eq $worker) { $worker = Get-CimInstance Win32_Process -Filter "Name='AttendanceSystem.Worker.exe'" -ErrorAction SilentlyContinue }
+        if ($null -ne $worker) { break }
+        Start-Sleep -Seconds 1
     }
+    if ($null -eq $worker) { throw 'The Worker process is not running after service start.' }
+    Complete-Stage 'services'
 
+    Set-Stage 'firewall-and-launch'
+    if ($OpenFirewall) {
+        Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Attendance System API*' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        New-NetFirewallRule -DisplayName ("Attendance System API ($ApiPort)") -Direction Inbound -Action Allow -Protocol TCP -LocalPort $ApiPort -Profile Domain,Private -ErrorAction Stop | Out-Null
+        $rule = Get-NetFirewallRule -DisplayName ("Attendance System API ($ApiPort)") -ErrorAction Stop
+        if ($null -eq $rule) { throw 'The LAN firewall rule was not created.' }
+        Write-InstallLog "Firewall rule added for TCP $ApiPort (Domain/Private only)"
+    }
     $appUrl = "http://localhost:$ApiPort/onboarding"
-    [System.IO.File]::WriteAllText((Join-Path $DataDir 'install-url.txt'), $appUrl)
-    [System.IO.File]::WriteAllText((Join-Path $AppDir 'AttendanceSystem.url'), "[InternetShortcut]`r`nURL=$appUrl`r`n")
-    Write-InstallLog 'The application starts unactivated; opening the owner activation screen.'
-    Write-InstallLog "Installation complete: http://localhost:$ApiPort/onboarding"
-    Write-InstallLog "Services: AttendanceSystemApi, AttendanceSystemWorker, AttendanceSystemPostgres"
-    Write-InstallLog "Data, subscription, logs, backups and protected secrets remain under $DataDir"
-    if ($LaunchBrowser) { Start-Process ("http://localhost:" + $ApiPort + "/onboarding") | Out-Null }
+    Write-ProtectedText (Join-Path $DataDir 'install-url.txt') ($appUrl + "`r`n")
+    [System.IO.File]::WriteAllText((Join-Path $AppDir 'AttendanceSystem.url'), "[InternetShortcut]`r`nURL=$appUrl`r`n", [System.Text.UTF8Encoding]::new($false))
+    Write-InstallLog 'Installation complete; the application is unactivated until the owner activates it.'
+    Write-InstallLog "URL: http://localhost:$ApiPort/onboarding"
+    Write-InstallLog 'Customer data, activation state, secrets, logs and backups remain under the data directory.'
+    $script:State['version'] = '1.1.0'
+    $script:State['completedAt'] = (Get-Date).ToString('o')
+    Save-State
+    Complete-Stage 'installation'
+    if ($script:RebootRecommended) { Write-InstallLog 'A Windows restart is recommended to finish the Visual C++ runtime update.' }
+    if ($LaunchBrowser) { Start-Process $appUrl | Out-Null }
     exit 0
 } catch {
-    Write-InstallLog ("ERROR: " + $_.Exception.Message)
-    Write-InstallLog ("Script line: " + $_.InvocationInfo.ScriptLineNumber)
+    $message = [string]$_.Exception.Message
+    $line = [string]$_.InvocationInfo.ScriptLineNumber
+    Write-InstallLog ('ERROR in stage ' + $script:Stage + ': ' + $message)
+    Write-InstallLog ('Script line: ' + $line)
+    $bundle = New-DiagnosticBundle $message $line ([string]$_.Exception.GetType().FullName)
+    if (-not [string]::IsNullOrEmpty($bundle)) { Write-InstallLog ('Diagnostic bundle: ' + $bundle) }
     exit 1
 }
