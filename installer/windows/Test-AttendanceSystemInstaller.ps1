@@ -50,13 +50,57 @@ function Assert-Services {
 
 function Get-Connection {
     $configPath = Join-Path $DataDir 'config\appsettings.Production.json'
-    if (-not (Test-Path $configPath)) { throw 'The protected application configuration is missing.' }
+
+    if (-not (Test-Path -LiteralPath $configPath)) {
+        throw 'Protected application configuration is missing.'
+    }
+
     $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-    $builder = New-Object System.Data.Common.DbConnectionStringBuilder
-    $builder.ConnectionString = [string]$config.ConnectionStrings.Default
+    $connectionString = [string]$config.ConnectionStrings.Default
+
+    if ([string]::IsNullOrWhiteSpace($connectionString)) {
+        throw 'ConnectionStrings.Default is empty.'
+    }
+
+    $builder = [System.Data.Common.DbConnectionStringBuilder]::new()
+    $builder.set_ConnectionString($connectionString)
+
+    function Read-ConnectionValue {
+        param([string[]]$Names)
+
+        foreach ($name in $Names) {
+            if ($builder.ContainsKey($name)) {
+                $value = [string]$builder.get_Item($name)
+                if (-not [string]::IsNullOrWhiteSpace($value)) {
+                    return $value
+                }
+            }
+        }
+
+        throw "Required connection field missing: $($Names[0])"
+    }
+
+    $hostValue = Read-ConnectionValue -Names @('Host', 'Server')
+    $portValue = Read-ConnectionValue -Names @('Port')
+    $dbValue = Read-ConnectionValue -Names @('Database', 'Initial Catalog')
+    $userValue = Read-ConnectionValue -Names @('Username', 'User ID', 'User Name', 'UID')
+    $passwordValue = Read-ConnectionValue -Names @('Password', 'PWD')
+
+    $parsedPort = 0
+
+    if (-not [int]::TryParse($portValue, [ref]$parsedPort) -or
+        $parsedPort -lt 1 -or $parsedPort -gt 65535) {
+        throw 'Invalid database port.'
+    }
+
+    Write-Host '[PASS] All required database connection fields parsed.'
+
     return [pscustomobject]@{
-        Host = [string]$builder['Host']; Port = [string]$builder['Port']; Database = [string]$builder['Database'];
-        User = [string]$builder['Username']; Password = [string]$builder['Password']
+        Host = $hostValue
+        Port = $parsedPort
+        Database = $dbValue
+        User = $userValue
+        Password = $passwordValue
     }
 }
 
