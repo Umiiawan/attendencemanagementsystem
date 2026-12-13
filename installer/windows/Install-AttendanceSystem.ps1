@@ -535,9 +535,20 @@ try {
             New-Item -ItemType Directory -Force -Path $PgData | Out-Null
             Protect-Path $PgData $true
 
-            $rootAcl = Get-Acl -LiteralPath $DataDir
-            $parentAcl = Get-Acl -LiteralPath $pgParent
-            $dataAcl = Get-Acl -LiteralPath $PgData
+            $aclBackups = @()
+            $aclIndex = 0
+            foreach ($target in @($DataDir, $pgParent, $PgData)) {
+                $aclIndex++
+                $backup = Join-Path $initTemp ("acl-" + $aclIndex + ".txt")
+                & icacls.exe $target /save $backup /Q | Out-Null
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Could not save original directory permissions."
+                }
+                $aclBackups += [pscustomobject]@{
+                    Parent = Split-Path -Parent $target
+                    Backup = $backup
+                }
+            }
 
             try {
                 Grant-Sid $DataDir $false $currentSid 'RX'
@@ -548,9 +559,18 @@ try {
 
                 $init = Invoke-Process 'postgres-initdb' (Join-Path $PgBin 'initdb.exe') $initArgs @(0)
             } finally {
-                Set-Acl -LiteralPath $PgData -AclObject $dataAcl
-                Set-Acl -LiteralPath $pgParent -AclObject $parentAcl
-                Set-Acl -LiteralPath $DataDir -AclObject $rootAcl
+                $restoreFailed = $false
+                for ($i = $aclBackups.Count - 1; $i -ge 0; $i--) {
+                    $entry = $aclBackups[$i]
+                    & icacls.exe $entry.Parent /restore $entry.Backup /Q | Out-Null
+                    if ($LASTEXITCODE -ne 0) {
+                        $restoreFailed = $true
+                        Write-InstallLog "ERROR: Original directory ACL restoration failed."
+                    }
+                }
+                if ($restoreFailed) {
+                    throw 'Could not restore all original directory permissions.'
+                }
             }
             if (-not (Test-Path (Join-Path $PgData 'PG_VERSION'))) { throw 'PostgreSQL initdb did not create PG_VERSION.' }
         } finally {

@@ -155,8 +155,15 @@ function Assert-Database([string]$Label) {
     $migrations = Invoke-TestPsql $c.Database 'SELECT COUNT(*) FROM "__EFMigrationsHistory";' $c.User $c.Password $Port
     $count = [int](($migrations -split "`r?`n")[-1].Trim())
     if ($count -lt 1) { throw 'No migrations were applied.' }
-    $marker = Invoke-TestPsql $c.Database 'CREATE TABLE IF NOT EXISTS acceptance_marker (id integer primary key, note text); INSERT INTO acceptance_marker (id, note) VALUES (1, ''preserve'') ON CONFLICT (id) DO NOTHING; SELECT COUNT(*) FROM acceptance_marker;' $c.User $c.Password $Port
-    if (-not $marker.Contains('1')) { throw 'Acceptance marker query failed.' }
+    if ($Label -eq 'fresh') {
+        $script:DatabaseMarker = [Guid]::NewGuid().ToString('N')
+        $sql = "CREATE TABLE acceptance_marker (id integer primary key, note text); INSERT INTO acceptance_marker (id, note) VALUES (1, '$script:DatabaseMarker');"
+        Invoke-TestPsql $c.Database $sql $c.User $c.Password $Port | Out-Null
+    }
+    $marker = Invoke-TestPsql $c.Database 'SELECT note FROM acceptance_marker WHERE id = 1;' $c.User $c.Password $Port
+    if ($marker.Trim() -ne $script:DatabaseMarker) {
+        throw 'Original database marker was not preserved.'
+    }
     Record "$Label-migrations" PASS "$count migrations"
     Record "$Label-database" PASS
 }
