@@ -1,0 +1,86 @@
+name: Windows Installer Diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostics:
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test native Windows permissions
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $source = Get-Content 'installer/windows/Install-AttendanceSystem.ps1' -Raw
+          $tokens = $null
+          $errors = $null
+
+          $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+              $source, [ref]$tokens, [ref]$errors
+          )
+
+          if ($errors.Count -gt 0) {
+              throw ($errors | Out-String)
+          }
+
+          function Write-InstallLog($Message) {
+              Write-Host $Message
+          }
+
+          foreach ($name in @('Protect-Path', 'Grant-Sid')) {
+              $node = $ast.Find({
+                  param($n)
+                  $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                  $n.Name -eq $name
+              }, $true)
+
+              if (-not $node) {
+                  throw "Missing function: $name"
+              }
+
+              . ([scriptblock]::Create($node.Extent.Text))
+          }
+
+          $root = Join-Path $env:ProgramData ("Attendance-Diagnostic-" + [Guid]::NewGuid().ToString('N'))
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $backup = Join-Path $env:TEMP ([Guid]::NewGuid().ToString('N') + '.acl')
+
+          try {
+              New-Item -ItemType Directory -Path $root | Out-Null
+              Protect-Path $root $true
+
+              & icacls.exe $root /save $backup /Q
+              if ($LASTEXITCODE -ne 0) {
+                  throw 'ACL backup failed'
+              }
+              Write-Host '[PASS] ACL backup'
+
+              Grant-Sid $root $true $sid 'M'
+              Write-Host '[PASS] Directory modify permission'
+
+              $file = Join-Path $root 'test.txt'
+              Set-Content $file 'diagnostic'
+              Grant-Sid $file $false $sid 'R'
+              Write-Host '[PASS] File read permission'
+
+              & icacls.exe (Split-Path -Parent $root) /restore $backup /Q
+              if ($LASTEXITCODE -ne 0) {
+                  throw 'ACL restoration failed'
+              }
+
+              Write-Host '[PASS] ACL restoration'
+              & icacls.exe $root
+              Write-Host '[PASS] Native ACL diagnostics completed'
+          }
+          finally {
+              Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+              Remove-Item $backup -Force -ErrorAction SilentlyContinue
+          }

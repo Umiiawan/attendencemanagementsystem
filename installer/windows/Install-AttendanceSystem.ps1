@@ -83,9 +83,15 @@ function Protect-Path([string]$Path, [bool]$IsDirectory) {
 
 function Grant-Sid([string]$Path, [bool]$IsDirectory, [string]$Sid, [string]$Rights) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
-    $suffix = if ($IsDirectory) { ':(OI)(CI)' } else { '' }
-    & icacls.exe $Path /grant:r ('*' + $Sid + $suffix + ':' + $Rights) | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not grant $Rights to $Sid on $Path." }
+    $suffix = if ($IsDirectory) { '(OI)(CI)' } else { '' }
+    $permission = '*' + $Sid + ':' + $suffix + $Rights
+    $aclOutput = & icacls.exe $Path /grant:r $permission 2>&1
+    $aclExitCode = $LASTEXITCODE
+    if ($aclExitCode -ne 0) {
+        Write-InstallLog ("icacls exit code: " + $aclExitCode)
+        Write-InstallLog ($aclOutput | Out-String)
+        throw "Could not grant $Rights to $Sid on $Path."
+    }
 }
 
 function Write-ProtectedText([string]$Path, [string]$Text) {
