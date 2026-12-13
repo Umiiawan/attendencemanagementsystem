@@ -1,0 +1,59 @@
+name: Windows Acceptance Only
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Existing installer build run ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  acceptance:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download existing installer
+        uses: actions/download-artifact@v4
+        with:
+          name: AttendanceSystem-Installer
+          path: acceptance-installer
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Execute Windows acceptance
+        shell: pwsh
+        env:
+          TEST_OWNER_CREDENTIAL: ${{ secrets.TEST_OWNER_CREDENTIAL }}
+          TEST_OWNER_CREDENTIAL_HASH: ${{ secrets.TEST_OWNER_CREDENTIAL_HASH }}
+        run: |
+          $installer = Get-ChildItem `
+            -Path acceptance-installer `
+            -Filter AttendanceSystem-Setup-x64.exe `
+            -Recurse | Select-Object -First 1
+
+          if ($null -eq $installer) {
+            throw 'Existing installer artifact not found.'
+          }
+
+          Write-Host "Installer SHA256:"
+          Get-FileHash $installer.FullName -Algorithm SHA256
+
+          ./installer/windows/Test-AttendanceSystemInstaller.ps1 `
+            -Installer $installer.FullName `
+            -OutputDir 'release/acceptance'
+
+      - name: Upload acceptance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-Acceptance-Report
+          path: release/acceptance
+          if-no-files-found: warn

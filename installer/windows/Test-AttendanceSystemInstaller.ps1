@@ -62,15 +62,83 @@ function Get-Connection {
 
 function Invoke-TestPsql([string]$Database, [string]$Sql, [string]$User, [string]$Password, [int]$Port) {
     $psql = Join-Path $AppDir 'PostgreSQL\pgsql\bin\psql.exe'
-    if (-not (Test-Path $psql)) { throw 'psql.exe is missing after installation.' }
+
+    if (-not (Test-Path -LiteralPath $psql)) {
+        throw 'psql.exe is missing after installation.'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Database)) {
+        throw 'Acceptance database name is missing.'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($User)) {
+        throw 'Acceptance database username is missing.'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Password)) {
+        throw 'Acceptance database password is missing.'
+    }
+
+    if ($Port -lt 1 -or $Port -gt 65535) {
+        throw 'Acceptance database port is invalid.'
+    }
+
     $old = $env:PGPASSWORD
+    $oldTimeout = $env:PGCONNECT_TIMEOUT
+    $oldPreference = $ErrorActionPreference
     $env:PGPASSWORD = $Password
+    $env:PGCONNECT_TIMEOUT = '10'
+
+    Write-Host "[DB] Testing localhost:$Port; database and username validated."
+
     try {
-        $out = $Sql | & $psql -h 127.0.0.1 -p $Port -U $User -d $Database -X -A -t -v ON_ERROR_STOP=1 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "psql failed with exit code $LASTEXITCODE" }
-        return (($out | Out-String).Trim())
+        $ErrorActionPreference = 'Continue'
+
+        $query = $Sql.Trim()
+        if (-not $query.EndsWith(';')) {
+            $query += ';'
+        }
+
+        $out = $query | & $psql -h 127.0.0.1 -p $Port -U $User -d $Database -X -A -t -w -v ON_ERROR_STOP=1 -f - 2>&1
+        $code = [int]$LASTEXITCODE
+
+        $message = ($out | Out-String).Trim()
+
+        if ($code -ne 0) {
+            $category = 'Unclassified PostgreSQL failure'
+
+            if ($message -match 'password authentication failed') {
+                $category = 'Password authentication failed'
+            } elseif ($message -match 'connection refused') {
+                $category = 'Connection refused'
+            } elseif ($message -match 'timeout expired|timed out') {
+                $category = 'Connection timeout'
+            } elseif ($message -match 'database .* does not exist') {
+                $category = 'Database does not exist'
+            } elseif ($message -match 'role .* does not exist') {
+                $category = 'Database role does not exist'
+            } elseif ($message -match 'no pg_hba.conf entry') {
+                $category = 'PostgreSQL authentication rule rejected connection'
+            }
+
+            throw "psql failed: exit=$code; category=$category; port=$Port"
+        }
+
+        return $message
     } finally {
-        if ($null -eq $old) { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue } else { $env:PGPASSWORD = $old }
+        $ErrorActionPreference = $oldPreference
+
+        if ($null -eq $old) {
+            Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
+        } else {
+            $env:PGPASSWORD = $old
+        }
+
+        if ($null -eq $oldTimeout) {
+            Remove-Item Env:PGCONNECT_TIMEOUT -ErrorAction SilentlyContinue
+        } else {
+            $env:PGCONNECT_TIMEOUT = $oldTimeout
+        }
     }
 }
 
@@ -154,7 +222,7 @@ function Assert-Database([string]$Label) {
     $Port = [int]$c.Port
     $migrations = Invoke-TestPsql $c.Database 'SELECT COUNT(*) FROM "__EFMigrationsHistory";' $c.User $c.Password $Port
     $count = [int](($migrations -split "`r?`n")[-1].Trim())
-    if ($count -lt 1) { throw 'No migrations were applied.' }
+    if ($count -lt 8) { throw "Expected at least 8 migrations; found $count." }
     if ($Label -eq 'fresh') {
         $script:DatabaseMarker = [Guid]::NewGuid().ToString('N')
         $sql = "CREATE TABLE acceptance_marker (id integer primary key, note text); INSERT INTO acceptance_marker (id, note) VALUES (1, '$script:DatabaseMarker');"
@@ -200,6 +268,7 @@ try {
     Invoke-Install 'repair-install'
     Test-Application 'repair'
     Assert-Database 'repair'
+    $port = Get-AppPort
     $loginBody = @{ username = $script:AdminUser; password = $script:AdminPassword } | ConvertTo-Json
     $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
     if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Activation/admin state was not preserved by repair.' }
@@ -214,6 +283,7 @@ try {
     Invoke-Install 'recovery-install'
     Test-Application 'recovery'
     Assert-Database 'recovery'
+    $port = Get-AppPort
     $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
     if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Recovery did not preserve activation/admin state.' }
     Record 'recovery-preserves-data' PASS
