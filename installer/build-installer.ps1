@@ -115,7 +115,7 @@ try {
   $artifact = Join-Path $root 'release\customer\AttendanceSystem-Setup-x64.exe'
   if (-not (Test-Path $artifact)) { throw 'Installer artifact was not produced.' }
   $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($artifact).FileVersion
-  if ($version -ne '1.1.0.0') { throw "Installer version is '$version'; expected 1.1.0.0. Refusing to release an unidentifiable build." }
+  if (([string]$version).Trim() -ne '1.1.0.0') { throw "Installer version is '$version'; expected 1.1.0.0. Refusing to release an unidentifiable build." }
   Get-FileHash $artifact -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($_.Path)" } | Set-Content 'release\customer\SHA256SUMS.txt'
   Write-Host "Installer: $artifact"
   Write-Host ("Installer size: " + (Get-Item $artifact).Length + " bytes")
