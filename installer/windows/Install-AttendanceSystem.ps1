@@ -527,10 +527,31 @@ try {
             Protect-Path $initTemp $true
             [System.IO.File]::WriteAllText($pwFile, $superuserPassword, [System.Text.UTF8Encoding]::new($false))
             $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            Grant-Sid $initTemp $false $currentSid 'RX'
             Grant-Sid $pwFile $false $currentSid 'R'
             if ([System.IO.File]::ReadAllText($pwFile) -ne $superuserPassword) { throw 'The temporary initdb password file is not readable by the elevated installer process.' }
             $initArgs = '-D "' + $PgData + '" -U postgres --pwfile="' + $pwFile + '" --auth-host=scram-sha-256 --auth-local=scram-sha-256 -E UTF8 --locale=C'
-            $init = Invoke-Process 'postgres-initdb' (Join-Path $PgBin 'initdb.exe') $initArgs @(0)
+            $pgParent = Split-Path -Parent $PgData
+            New-Item -ItemType Directory -Force -Path $PgData | Out-Null
+            Protect-Path $PgData $true
+
+            $rootAcl = Get-Acl -LiteralPath $DataDir
+            $parentAcl = Get-Acl -LiteralPath $pgParent
+            $dataAcl = Get-Acl -LiteralPath $PgData
+
+            try {
+                Grant-Sid $DataDir $false $currentSid 'RX'
+                Grant-Sid $pgParent $false $currentSid 'RX'
+                Grant-Sid $PgData $true $currentSid 'M'
+
+                Write-InstallLog 'Temporary restricted-token permissions prepared for PostgreSQL initdb.'
+
+                $init = Invoke-Process 'postgres-initdb' (Join-Path $PgBin 'initdb.exe') $initArgs @(0)
+            } finally {
+                Set-Acl -LiteralPath $PgData -AclObject $dataAcl
+                Set-Acl -LiteralPath $pgParent -AclObject $parentAcl
+                Set-Acl -LiteralPath $DataDir -AclObject $rootAcl
+            }
             if (-not (Test-Path (Join-Path $PgData 'PG_VERSION'))) { throw 'PostgreSQL initdb did not create PG_VERSION.' }
         } finally {
             Remove-Item -LiteralPath $initTemp -Recurse -Force -ErrorAction SilentlyContinue
@@ -555,8 +576,8 @@ try {
     Set-Stage 'postgres-service'
     $pgCtl = Join-Path $PgBin 'pg_ctl.exe'
     $registered = $false
-    $networkArgs = '-N AttendanceSystemPostgres -D "' + $PgData + '" -S auto -U "NT AUTHORITY\NetworkService"'
-    $localSystemArgs = '-N AttendanceSystemPostgres -D "' + $PgData + '" -S auto'
+    $networkArgs = 'register -N AttendanceSystemPostgres -D "' + $PgData + '" -S auto -U "NT AUTHORITY\NetworkService"'
+    $localSystemArgs = 'register -N AttendanceSystemPostgres -D "' + $PgData + '" -S auto'
     try {
         Invoke-Process 'register-postgres-network-service' $pgCtl $networkArgs | Out-Null
         $registered = $true
