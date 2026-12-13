@@ -191,8 +191,30 @@ function Invoke-PsqlQuery([string]$Database, [string]$Sql, [string]$Stage, [stri
     $old = $env:PGPASSWORD
     $env:PGPASSWORD = $Password
     try {
-        $result = Invoke-Captured $Stage $psql @('-h', '127.0.0.1', '-p', [string]$PostgresPort, '-U', $User, '-d', $Database, '-v', 'ON_ERROR_STOP=1', '-tAc', $Sql)
-        $lines = @($result.Output -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $safe = ($Stage -replace '[^A-Za-z0-9_.-]', '-')
+        $outPath = Join-Path $LogsDir ($safe + '.out.log')
+        $errPath = Join-Path $LogsDir ($safe + '.err.log')
+        $errTemp = Join-Path $env:TEMP ('attendance-query-' + [Guid]::NewGuid().ToString('N') + '.txt')
+
+        try {
+            $output = $Sql | & $psql -h 127.0.0.1 -p $PostgresPort -U $User -d $Database -X -A -t -v ON_ERROR_STOP=1 -f - 2> $errTemp
+            $code = [int]$LASTEXITCODE
+            $text = Protect-LogText (($output | Out-String).Trim())
+            $errText = ''
+            if (Test-Path $errTemp) {
+                $errText = Protect-LogText ([string](Get-Content -LiteralPath $errTemp -Raw -ErrorAction SilentlyContinue))
+            }
+            [System.IO.File]::WriteAllText($outPath, $text, [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText($errPath, $errText, [System.Text.UTF8Encoding]::new($false))
+            Write-InstallLog "$Stage exit code $code"
+            if ($code -ne 0) {
+                throw "$Stage failed with exit code $code. See $outPath and $errPath."
+            }
+        } finally {
+            Remove-Item -LiteralPath $errTemp -Force -ErrorAction SilentlyContinue
+        }
+
+        $lines = @($text -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($lines.Count -eq 0) { return '' }
         return [string]$lines[$lines.Count - 1]
     } finally {
