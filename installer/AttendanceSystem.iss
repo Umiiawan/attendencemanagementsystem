@@ -121,13 +121,13 @@ begin
      RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') or
      RegValueExists(HKLM, 'SYSTEM\CurrentControlSet\Control\Session Manager', 'PendingFileRenameOperations') then
   begin
-    MsgBox('Windows is waiting for a restart. Restart the computer, then run this installer again.', mbError, MB_OK);
+    SuppressibleMsgBox('Windows is waiting for a restart. Restart the computer, then run this installer again.', mbError, MB_OK, IDOK);
     Result := False;
     exit;
   end;
   if GetSpaceOnDisk(ExpandConstant('{sd}'), True, FreeMB, TotalMB) and (FreeMB < 3072) then
   begin
-    MsgBox('At least 3 GB of free space is required on the system drive. Free space and retry.', mbError, MB_OK);
+    SuppressibleMsgBox('At least 3 GB of free space is required on the system drive. Free space and retry.', mbError, MB_OK, IDOK);
     Result := False;
   end;
 end;
@@ -176,7 +176,7 @@ begin
     if not FileExists(ScriptPath) then
     begin
       InstallFailed := True;
-      MsgBox('The installation helper is missing: ' + ScriptPath, mbError, MB_OK);
+      SuppressibleMsgBox('The installation helper is missing: ' + ScriptPath, mbError, MB_OK, IDOK);
       exit;
     end;
     Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '"' +
@@ -195,16 +195,16 @@ begin
     if not Exec(PowerShellPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     begin
       InstallFailed := True;
-      MsgBox('The offline installation helper could not run. See the install log under C:\ProgramData\AttendanceSystem\logs.', mbError, MB_OK);
+      SuppressibleMsgBox('The offline installation helper could not run. See the install log under C:\ProgramData\AttendanceSystem\logs.', mbError, MB_OK, IDOK);
     end
     else if ResultCode <> 0 then
     begin
       InstallFailed := True;
-      MsgBox('Installation did not complete (exit code ' + IntToStr(ResultCode) + ').' + #13#10 +
+      SuppressibleMsgBox('Installation did not complete (exit code ' + IntToStr(ResultCode) + ').' + #13#10 +
         'No success was reported. Diagnostics were written under:' + #13#10 +
         ExpandConstant('{commonappdata}\AttendanceSystem\logs') + #13#10 +
         'Setup log: ' + ExpandConstant('{log}') + #13#10 +
-        'Correct the reported issue, then run this installer again. Existing data is preserved.', mbError, MB_OK);
+        'Correct the reported issue, then run this installer again. Existing data is preserved.', mbError, MB_OK, IDOK);
     end;
   end;
 end;

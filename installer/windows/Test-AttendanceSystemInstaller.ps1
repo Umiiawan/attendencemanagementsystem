@@ -76,7 +76,20 @@ function Invoke-TestPsql([string]$Database, [string]$Sql, [string]$User, [string
 
 function Invoke-Install([string]$Label) {
     $log = Join-Path $OutputDir ($Label + '-setup.log')
-    $proc = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log", '/TASKS="desktopicon,firewall"') -Wait -PassThru
+    Write-Host "[START] $Label"
+    $log = [System.IO.Path]::GetFullPath($log)
+    $proc = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/SP-', "/LOG=`"$log`"", '/TASKS="desktopicon,firewall"') -PassThru
+    $deadline = (Get-Date).AddMinutes(10)
+
+    while (-not $proc.WaitForExit(15000)) {
+        Write-Host "[RUNNING] $Label PID=$($proc.Id)"
+        if ((Get-Date) -ge $deadline) {
+            & taskkill.exe /PID $proc.Id /T /F | Out-Null
+            throw "$Label timed out after 10 minutes. See $log"
+        }
+    }
+    $proc.Refresh()
+    Write-Host "[EXIT] $Label code=$($proc.ExitCode)"
     if ($proc.ExitCode -ne 0) { throw "$Label installer exit code $($proc.ExitCode). Setup log: $log" }
     Record $Label PASS "exit 0"
 }
@@ -162,7 +175,12 @@ $exitCode = 0
 try {
     New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
     Write-Host ("Acceptance OS: " + (Get-CimInstance Win32_OperatingSystem).Caption + " build " + (Get-CimInstance Win32_OperatingSystem).BuildNumber)
+    if ($env:GITHUB_ACTIONS -ne 'true') {
+        throw 'Acceptance cleanup is restricted to GitHub Actions.'
+    }
+    Write-Host '[START] Test environment cleanup'
     Cleanup-TestEnvironment
+    Write-Host '[DONE] Test environment cleanup'
     Invoke-Install 'fresh-install'
     Test-Application 'fresh'
     Assert-Shortcuts
@@ -195,7 +213,17 @@ try {
 
     $uninstaller = Join-Path $AppDir 'unins000.exe'
     if (-not (Test-Path $uninstaller)) { throw 'Uninstaller is missing.' }
-    $un = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+    Write-Host '[START] Uninstall'
+    $un = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru
+    $deadline = (Get-Date).AddMinutes(5)
+    while (-not $un.WaitForExit(15000)) {
+        Write-Host "[RUNNING] Uninstall PID=$($un.Id)"
+        if ((Get-Date) -ge $deadline) {
+            & taskkill.exe /PID $un.Id /T /F | Out-Null
+            throw 'Uninstall timed out after 5 minutes.'
+        }
+    }
+    $un.Refresh()
     if ($un.ExitCode -ne 0) { throw "Uninstaller exit code $($un.ExitCode)." }
     foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
         if ($null -ne (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw "Service $name was not removed by uninstall." }
