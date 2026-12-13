@@ -244,9 +244,79 @@ function Set-TestOwnerHash {
 }
 
 function Invoke-Activation([int]$Port) {
-    $body = @{ credential = $env:TEST_OWNER_CREDENTIAL; requestId = [Guid]::NewGuid().ToString() } | ConvertTo-Json
-    $response = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/public/onboarding/activate" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 20 -ErrorAction Stop
-    if ($null -eq $response) { throw 'Activation returned no response.' }
+    Write-Host '[START] Owner activation'
+
+    $base = "http://127.0.0.1:$Port/api/v1/public/onboarding"
+    $credential = $env:TEST_OWNER_CREDENTIAL
+    $bytes = [System.Text.Encoding]::UTF8.GetByteCount($credential)
+
+    if ($bytes -lt 24 -or $bytes -gt 72) {
+        throw 'Test credential has invalid UTF-8 byte length.'
+    }
+
+    if ($credential -ne $credential.Trim()) {
+        throw 'Test credential contains leading or trailing whitespace.'
+    }
+
+    $info = Invoke-RestMethod -Uri $base -TimeoutSec 20
+
+    Write-Host "[CHECK] Owner configured: $($info.ownerCredentialConfigured)"
+    Write-Host "[CHECK] Subscription active: $($info.subscriptionActive)"
+    Write-Host "[CHECK] Administrator exists: $($info.adminExists)"
+
+    if (-not $info.ownerCredentialConfigured) {
+        throw 'API cannot locate the owner credential configuration.'
+    }
+
+    if ($info.subscriptionActive -or $info.adminExists) {
+        throw 'Fresh installation has unexpected onboarding state.'
+    }
+
+    $body = @{
+        credential = $credential
+        requestId = [Guid]::NewGuid().ToString()
+    } | ConvertTo-Json -Compress
+
+    $response = Invoke-WebRequest `
+        -Uri "$base/activate" `
+        -Method Post `
+        -ContentType 'application/json' `
+        -Body $body `
+        -TimeoutSec 20 `
+        -SkipHttpErrorCheck
+
+    $status = [int]$response.StatusCode
+
+    Write-Host "[CHECK] Activation HTTP status: $status"
+
+    if ($status -ne 200) {
+        $category = 'Unclassified API error'
+
+        try {
+            $problem = $response.Content | ConvertFrom-Json
+
+            if ($problem.title -eq 'Activation failed') {
+                $category = 'Credential verification rejected'
+            } elseif ($problem.title -eq 'Owner activation is not configured') {
+                $category = 'Owner credential configuration unavailable'
+            } elseif ($problem.title -eq 'System clock problem') {
+                $category = 'System clock rollback'
+            } elseif ($null -ne $problem.PSObject.Properties['errors']) {
+                $category = 'API request validation failed'
+            }
+        } catch {
+            $category = 'Unexpected API response format'
+        }
+
+        throw "Activation failed: HTTP $status; category=$category"
+    }
+
+    $result = $response.Content | ConvertFrom-Json
+
+    if (-not $result.subscriptionActive -or -not $result.signupAllowed) {
+        throw 'Activation returned success but onboarding state is invalid.'
+    }
+
     Record 'activation' PASS
 }
 
