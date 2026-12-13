@@ -495,7 +495,13 @@ try {
     $missing = @($requiredPg | Where-Object { -not (Test-Path (Join-Path $PgBin $_)) })
     if ($missing.Count -gt 0) {
         if (Test-Path $PgHome) { Remove-Item -LiteralPath $PgHome -Recurse -Force }
-        Expand-Archive -Path $PostgresZip -DestinationPath $PgRoot -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        New-Item -ItemType Directory -Force -Path $PgRoot | Out-Null
+        Write-InstallLog 'Extracting PostgreSQL using compatible .NET ZIP extraction.'
+        [System.IO.Compression.ZipFile]::ExtractToDirectory(
+            [string]$PostgresZip,
+            [string]$PgRoot
+        )
         $missing = @($requiredPg | Where-Object { -not (Test-Path (Join-Path $PgBin $_)) })
         if ($missing.Count -gt 0) { throw ('PostgreSQL extraction is incomplete; missing: ' + ($missing -join ', ')) }
     }
