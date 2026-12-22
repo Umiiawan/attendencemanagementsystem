@@ -37,7 +37,7 @@ public sealed class SprintDDashboardTests(SprintBFixture fixture) : IClassFixtur
         db.AttendanceSummaries.AddRange(summaries);
         await db.SaveChangesAsync();
 
-        var service = new AttendanceService(db, null!, new SprintBRegressionTests.NullAudit(),
+        var service = new AttendanceService(db, null!, new SprintBRegressionTests.NullAudit(), new SprintBRegressionTests.FixedZone(),
             NullLogger<AttendanceService>.Instance);
         var dashboard = await service.GetDashboardAsync(date, date, default);
         var week = await service.GetDashboardAsync(date.AddDays(-6), date, default);

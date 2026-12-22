@@ -2,10 +2,10 @@
 
 ## Verification status
 
-- Windows installer **1.1.0** source, offline payloads and the GitHub Actions build/acceptance workflow are complete.
+- Windows installer **1.2.0** source, offline payloads (PostgreSQL 16.16) and the GitHub Actions build/acceptance workflow are prepared.
   The installer executable was **not compiled or executed in this macOS build environment**. The workflow includes
-  fresh install, repair, controlled interrupted-configuration recovery and uninstall data-preservation tests, but
-  those tests have **not run here**.
+  fresh install, repair/upgrade, pre-upgrade backup, default localhost vs explicit LAN authorization, controlled
+  interrupted-configuration recovery and uninstall data-preservation tests, but those tests have **not run here**.
 - Windows runtime, clean installation, reboot persistence, repair, upgrade and uninstall remain **BLOCKED** until
   the Windows Server runner and clean Windows 10/11 desktop acceptance runs exist. A GitHub Windows Server runner is
   not a substitute for a Windows 10/11 desktop test. Do not claim production readiness before then.
@@ -43,9 +43,11 @@
 ## Deployment
 
 - Single-host deployment only; clustering and load balancing are not supported.
-- The API/Worker services run as LocalSystem by default. If a custom service account is used, it needs read access
-  to the protected configuration, owner hash and device-credential key.
-- PostgreSQL listens on localhost only. LAN browsers use the API port; the database port must not be exposed.
+- The API/Worker services use `NT AUTHORITY\LocalService` where possible with a LocalSystem fallback. If a custom
+  service account is used, it needs read access to the protected configuration, owner hash and device-credential key,
+  plus read/modify access to ProgramData image and backup directories.
+- PostgreSQL listens on localhost only. The API binds `127.0.0.1` by default; LAN browsers require the explicit
+  installer LAN/firewall task. The database port must not be exposed.
 - The installer chooses a free API port (starting at 5000) and a free PostgreSQL port (starting at 5432). The actual
   URL is written to the Start Menu and desktop shortcut.
 - The installer preserves `C:\ProgramData\AttendanceSystem` on uninstall. Deleting it intentionally removes the

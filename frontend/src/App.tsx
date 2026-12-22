@@ -17,6 +17,7 @@ import { PunchPoliciesPage } from './features/workforce/PunchPoliciesPage';
 import { HolidayCalendarsPage } from './features/workforce/HolidayCalendarsPage';
 import { AttendancePage } from './features/attendance/AttendancePage';
 import { DevicesPage } from './features/devices/DevicesPage';
+import { DeviceControlCenter } from './features/devices/DeviceControlCenter';
 import { DoorsPage } from './features/access-control/DoorsPage';
 import { AccessLevelsPage } from './features/access-control/AccessLevelsPage';
 import { TimeZonesPage } from './features/access-control/TimeZonesPage';
@@ -27,6 +28,7 @@ import { AuditLogPage } from './features/audit/AuditLogPage';
 import { UsersPage } from './features/admin/UsersPage';
 import { SettingsPage } from './features/settings/SettingsPage';
 import { LicensePage } from './features/license/LicensePage';
+import { NetworkDiscoveryPage } from './features/network-discovery/NetworkDiscoveryPage';
 
 const ALL = ['admin', 'hr', 'guard'];
 const WORKFORCE = ['admin', 'hr'];
@@ -81,6 +83,7 @@ export default function App() {
             <Route path="punch-policies" element={<RequireRole roles={WORKFORCE}><PunchPoliciesPage /></RequireRole>} />
             <Route path="holiday-calendars" element={<RequireRole roles={WORKFORCE}><HolidayCalendarsPage /></RequireRole>} />
             <Route path="devices" element={<RequireRole roles={ACCESS}><DevicesPage /></RequireRole>} />
+            <Route path="device-control" element={<RequireRole roles={ACCESS}><DeviceControlCenter /></RequireRole>} />
             <Route path="doors" element={<RequireRole roles={ACCESS}><DoorsPage /></RequireRole>} />
             <Route path="access-levels" element={<RequireRole roles={WORKFORCE}><AccessLevelsPage /></RequireRole>} />
             <Route path="time-zones" element={<RequireRole roles={ADMIN}><TimeZonesPage /></RequireRole>} />
@@ -92,6 +95,7 @@ export default function App() {
             <Route path="settings" element={<RequireRole roles={ADMIN}><SettingsPage /></RequireRole>} />
             <Route path="license" element={<RequireRole roles={ADMIN}><LicensePage /></RequireRole>} />
             <Route path="diagnostics" element={<RequireRole roles={ADMIN}><DiagnosticsPage /></RequireRole>} />
+            <Route path="network-discovery" element={<RequireRole roles={ADMIN}><NetworkDiscoveryPage /></RequireRole>} />
             <Route path="setup" element={<RequireRole roles={ADMIN}><SetupWizardPage /></RequireRole>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>

@@ -13,4 +13,8 @@ public sealed record EmployeeDto(
     Guid? PunchPolicyId,
     string? PunchPolicyName,
     string Status,
-    DateOnly? JoinedAt);
+    DateOnly? JoinedAt,
+    bool HasPhoto,
+    string? PhotoUrl,
+    DateTime? PhotoUpdatedAt,
+    string? PhotoContentType);

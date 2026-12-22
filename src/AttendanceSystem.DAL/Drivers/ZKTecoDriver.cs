@@ -76,21 +76,15 @@ public sealed class ZKTecoDriver(ILogger<ZKTecoDriver> logger) : IDeviceDriver
         if (data.Length < 4 || count <= 0) return [];
         var declared = BinaryPrimitives.ReadUInt32LittleEndian(data);
         var payload = data.AsSpan(4);
-        var usable = (int)Math.Min(declared, (uint)payload.Length);
-        if (usable < 8)
-            throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "ZKTeco returned attendance records without a usable buffer.");
-
+        if (declared == 0 || declared > (uint)payload.Length)
+            throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "ZKTeco attendance buffer is shorter than its declared length.");
+        if (declared % (uint)count != 0)
+            throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "ZKTeco attendance buffer length does not align to its record count.");
+        var usable = checked((int)declared);
         var recordSize = usable / count;
         if (recordSize is not (16 or 40))
-        {
-            recordSize = payload.Length / count;
-            if (recordSize is not (16 or 40))
-                throw new ZktecoProtocolException(DeviceErrorCode.IncompatibleFirmware,
-                    $"ZKTeco attendance record size {recordSize} is not supported (expected 16 or 40 bytes). No records were imported.");
-        }
-
-        if (recordSize * count > usable)
-            throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "ZKTeco attendance buffer is shorter than its record count.");
+            throw new ZktecoProtocolException(DeviceErrorCode.IncompatibleFirmware,
+                $"ZKTeco attendance record size {recordSize} is not supported (expected 16 or 40 bytes). No records were imported.");
         var zone = ResolveDeviceZone(connection);
         var punches = new List<DevicePunch>(count);
         for (var index = 0; index < count; index++)
@@ -98,6 +92,7 @@ public sealed class ZKTecoDriver(ILogger<ZKTecoDriver> logger) : IDeviceDriver
             var offset = index * recordSize;
             if (offset + recordSize > usable) break;
             var record = payload.Slice(offset, recordSize);
+            // 40-byte layout matches the public pyzk parser: <H (uid) 24s (employee code) B (status) 4s (time) B (punch) 8s (reserved)>.
             var (employeeCode, timestamp, status, punch) = recordSize == 40
                 ? (Encoding.ASCII.GetString(record.Slice(2, 24)).TrimEnd('\0').Trim(),
                     BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(27, 4)), record[26], record[31])

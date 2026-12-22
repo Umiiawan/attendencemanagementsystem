@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
 using AttendanceSystem.Application.Settings;
 using AttendanceSystem.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -85,9 +88,76 @@ public sealed class BackupService(
             return await RecordAsync(false, "Backup failed: the dump did not pass pg_restore validation.", null, 0, cancellationToken);
         }
 
+        var assetsPath = await CreateAssetsArchiveAsync(path, cancellationToken);
+        RestrictFile(path);
         ApplyRetention(directory, configurationDto.BackupRetentionDays, path);
-        logger.LogInformation("Database backup created and verified at {Path} ({Bytes} bytes)", info.FullName, info.Length);
-        return await RecordAsync(true, "Backup created and verified.", info.FullName, info.Length, cancellationToken);
+        logger.LogInformation("Database backup created and verified at {Path} ({Bytes} bytes); image archive: {AssetsPath}", info.FullName, info.Length, assetsPath ?? "none");
+        return await RecordAsync(true, "Backup created and verified.", info.FullName, info.Length, cancellationToken, assetsPath);
+    }
+
+    private async Task<string?> CreateAssetsArchiveAsync(string dumpPath, CancellationToken cancellationToken)
+    {
+        var archivePath = dumpPath + ".assets.zip";
+        try
+        {
+            await using var stream = File.Create(archivePath);
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
+            string dumpHash;
+            await using (var dumpStream = File.OpenRead(dumpPath))
+                dumpHash = Convert.ToHexString(await SHA256.HashDataAsync(dumpStream, cancellationToken));
+            var manifest = new
+            {
+                Version = 1,
+                CreatedAt = DateTimeOffset.UtcNow,
+                DumpFileName = Path.GetFileName(dumpPath),
+                DumpBytes = new FileInfo(dumpPath).Length,
+                DumpSha256 = dumpHash,
+                EmployeePhotoFolder = "employee_photos",
+                SnapshotFolder = "attendance_snapshots"
+            };
+            var manifestEntry = archive.CreateEntry("manifest.json", CompressionLevel.Fastest);
+            await using (var manifestStream = manifestEntry.Open())
+                await JsonSerializer.SerializeAsync(manifestStream, manifest, cancellationToken: cancellationToken);
+            var roots = new[]
+            {
+                ("employee_photos", ResolveRoot("EmployeePhotoStorage:Path", "employee_photos")),
+                ("attendance_snapshots", ResolveRoot("AttendanceSnapshotStorage:Path", "attendance_snapshots"))
+            };
+            foreach (var (folder, root) in roots)
+            {
+                if (!Directory.Exists(root)) continue;
+                foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
+                    if (relative.StartsWith("..", StringComparison.Ordinal)) continue;
+                    archive.CreateEntryFromFile(file, $"{folder}/{relative}", CompressionLevel.Fastest);
+                }
+            }
+            RestrictFile(archivePath);
+            return archivePath;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(exception, "Unable to archive image assets beside {Path}", dumpPath);
+            try { if (File.Exists(archivePath)) File.Delete(archivePath); } catch (IOException) { }
+            return null;
+        }
+    }
+
+    private string ResolveRoot(string key, string defaultFolder)
+    {
+        var configured = configuration[key];
+        if (!string.IsNullOrWhiteSpace(configured))
+            return Path.IsPathRooted(configured) ? configured : Path.Combine(environment.ContentRootPath, configured);
+        return Path.Combine(environment.ContentRootPath, defaultFolder);
+    }
+
+    private static void RestrictFile(string path)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
     }
 
     private static void ApplyRetention(string directory, int retentionDays, string newest)
@@ -116,7 +186,7 @@ public sealed class BackupService(
         return process.ExitCode == 0 && !string.IsNullOrWhiteSpace(listing);
     }
 
-    private async Task<BackupOutcome> RecordAsync(bool succeeded, string message, string? path, long bytes, CancellationToken cancellationToken)
+    private async Task<BackupOutcome> RecordAsync(bool succeeded, string message, string? path, long bytes, CancellationToken cancellationToken, string? assetsPath = null)
     {
         var now = DateTimeOffset.UtcNow;
         var values = new Dictionary<string, string>
@@ -124,6 +194,7 @@ public sealed class BackupService(
             ["LastBackupAt"] = now.ToString("O"),
             ["LastBackupStatus"] = succeeded ? "success" : "failed",
             ["LastBackupPath"] = path ?? string.Empty,
+            ["LastBackupAssetsPath"] = assetsPath ?? string.Empty,
             ["LastBackupBytes"] = bytes.ToString(CultureInfo.InvariantCulture),
             ["LastBackupError"] = succeeded ? string.Empty : message
         };

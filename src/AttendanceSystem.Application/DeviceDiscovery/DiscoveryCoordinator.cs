@@ -62,13 +62,27 @@ public class DiscoveryCoordinator : IDiscoveryCoordinator, IDisposable
         try
         {
             var progress = 0;
-            var totalInterfaces = interfaces.Count();
-            foreach (var @interface in interfaces)
+            var interfaceList = interfaces.ToList();
+            var providers = _providers.ToList();
+            if (providers.Count == 1 && providers[0] is BoundedNetworkDiscovery bounded)
+            {
+                var batch = await bounded.DiscoverAsync(interfaceList, cancellationToken);
+                foreach (var candidate in batch)
+                {
+                    _results.Add(candidate);
+                    progress++;
+                    UpdateStatus(ScanState.Scanning, progress);
+                }
+                UpdateStatus(ScanState.Completed, 100, completedAt: DateTime.UtcNow);
+                return;
+            }
+            var totalInterfaces = interfaceList.Count;
+            foreach (var @interface in interfaceList)
             {
                 if (cancellationToken.IsCancellationRequested)
                     break;
 
-                foreach (var provider in _providers)
+                foreach (var provider in providers)
                 {
                     var providerResults = await provider.DiscoverAsync(@interface, cancellationToken);
                     foreach (var candidate in providerResults)
@@ -79,7 +93,7 @@ public class DiscoveryCoordinator : IDiscoveryCoordinator, IDisposable
                     }
                 }
                 progress++; // Interface-level progress
-                UpdateStatus(ScanState.Scanning, (int)((progress / (float)totalInterfaces) * 100));
+                UpdateStatus(ScanState.Scanning, (int)((progress / (float)Math.Max(1, totalInterfaces)) * 100));
             }
 
             UpdateStatus(ScanState.Completed, 100, completedAt: DateTime.UtcNow);
@@ -109,7 +123,7 @@ public class DiscoveryCoordinator : IDiscoveryCoordinator, IDisposable
 
     public DiscoveryScanStatus GetScanStatus() => _status;
 
-    public IEnumerable<NetworkCandidate> GetScanResults() => _results.OrderBy(c => c.Address);
+    public IEnumerable<NetworkCandidate> GetScanResults() => _results.OrderBy(c => c.Address.ToString(), StringComparer.Ordinal);
 
     public void Dispose()
     {

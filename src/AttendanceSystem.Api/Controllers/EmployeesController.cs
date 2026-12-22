@@ -219,6 +219,77 @@ public sealed class EmployeesController : ControllerBase
         return Ok(sync);
     }
 
+    [HttpPost("{id:guid}/photo"), Authorize(Policy = "AdminOrHr")]
+    [ProducesResponseType<EmployeePhotoDto>(StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status413PayloadTooLarge)]
+    public async Task<IActionResult> UploadPhoto(
+        Guid id,
+        [FromForm] IFormFile file,
+        CancellationToken cancellationToken)
+    {
+        if (file is null || file.Length == 0)
+            return BadRequest(new ProblemDetails { Status = 400, Title = "No file provided", Detail = "A photo file is required." });
+
+        if (file.Length > 5 * 1024 * 1024)
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new ProblemDetails { Status = 413, Title = "File too large", Detail = "Maximum file size is 5 MB." });
+
+        var allowedTypes = new[] { "image/jpeg", "image/png", "image/webp" };
+        if (!allowedTypes.Contains(file.ContentType.ToLowerInvariant()))
+            return BadRequest(new ProblemDetails { Status = 400, Title = "Invalid file type", Detail = "Only JPEG, PNG, and WebP images are allowed." });
+
+        using var stream = file.OpenReadStream();
+        var result = await _employeeService.UploadPhotoAsync(id, stream, file.ContentType, cancellationToken);
+        return result.IsSuccess
+            ? CreatedAtAction(nameof(Get), new { id }, result.Value)
+            : EmployeeError(result.Error, result.ErrorCode);
+    }
+
+    [HttpGet("{id:guid}/photo/{*storageKey}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetPhoto(Guid id, string storageKey, CancellationToken cancellationToken)
+    {
+        var employee = await _employeeService.GetAsync(id, cancellationToken);
+        if (employee is null) return NotFound();
+
+        if (string.IsNullOrWhiteSpace(employee.PhotoUrl) || !employee.PhotoUrl.Contains(storageKey))
+            return NotFound();
+
+        var result = await _employeeService.GetPhotoAsync(id, cancellationToken);
+        if (!result.IsSuccess) return NotFound();
+
+        var contentType = employee.PhotoContentType ?? "application/octet-stream";
+        return File(result.Value, contentType, enableRangeProcessing: true);
+    }
+
+    [HttpDelete("{id:guid}/photo"), Authorize(Policy = "AdminOrHr")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DeletePhoto(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _employeeService.DeletePhotoAsync(id, cancellationToken);
+        return result.IsSuccess ? NoContent() : EmployeeError(result.Error, result.ErrorCode);
+    }
+
+    [HttpDelete("{id:guid}/photo/remove"), Authorize(Policy = "AdminOrHr")]
+    [ProducesResponseType<EmployeeDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> RemovePhoto(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await _employeeService.RemovePhotoAsync(id, cancellationToken);
+        return result.IsSuccess ? Ok(result.Value) : EmployeeError(result.Error, result.ErrorCode);
+    }
+
     private IActionResult EmployeeError(string? message, string? errorCode)
     {
         var statusCode = errorCode switch
@@ -226,6 +297,8 @@ public sealed class EmployeesController : ControllerBase
             "NOT_FOUND" or "NOT_FOUND_EMPLOYEE" or "NOT_FOUND_DEVICE" or "NOT_FOUND_CREDENTIAL" or "NOT_FOUND_DOOR" or "NOT_FOUND_OVERRIDE" => StatusCodes.Status404NotFound,
             "DUPLICATE_EMPLOYEE_CODE" => StatusCodes.Status409Conflict,
             "DUPLICATE_CREDENTIAL" or "EMPLOYEE_INACTIVE" => StatusCodes.Status409Conflict,
+            "UPLOAD_FAILED" or "DELETE_FAILED" => StatusCodes.Status400BadRequest,
+            "RETRIEVAL_FAILED" or "NOT_FOUND" => StatusCodes.Status404NotFound,
             _ => StatusCodes.Status400BadRequest
         };
         return StatusCode(statusCode, new ProblemDetails

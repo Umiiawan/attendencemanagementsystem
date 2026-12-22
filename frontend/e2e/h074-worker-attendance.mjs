@@ -1,0 +1,30 @@
+import { chromium } from 'playwright-core';
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const BASE = process.env.E2E_BASE;
+const USER = process.env.E2E_ADMIN_USER ?? 'e2e-admin';
+const PASSWORD = process.env.E2E_ADMIN_PASSWORD;
+const READY = process.env.E2E_READY_FILE;
+const OUT = path.resolve(process.cwd(), '..', 'docs', 'screenshots');
+if (!BASE || !PASSWORD || !READY) throw new Error('E2E_BASE, E2E_ADMIN_PASSWORD and E2E_READY_FILE are required.');
+
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+const page = await context.newPage();
+await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' });
+await page.getByRole('textbox').first().fill(USER);
+await page.locator('input[type="password"]').fill(PASSWORD);
+await page.getByRole('button', { name: /sign in/i }).click();
+await page.waitForURL(`${BASE}/`, { timeout: 30000 });
+await page.waitForSelector('text=Latest attendance', { timeout: 30000 });
+writeFileSync(READY, 'ready');
+const started = Date.now();
+await page.locator('h3', { hasText: 'Fixture Worker' }).waitFor({ timeout: 60000 });
+const latency = Date.now() - started;
+const body = await page.locator('body').innerText();
+if (!body.includes('Face')) throw new Error('Verification method Face was not displayed in the dashboard.');
+if (!body.includes('Fixture ZKTeco Terminal')) throw new Error('Device name was not displayed in the dashboard.');
+await page.screenshot({ path: path.resolve(OUT, 'h074-worker-live-attendance.png') });
+console.log(`PASS separate-process Worker attendance appeared in browser after ${latency} ms without refresh.`);
+await browser.close();

@@ -26,6 +26,8 @@ $SecretsDir = Join-Path $DataDir 'secrets'
 $ConfigDir = Join-Path $DataDir 'config'
 $LogsDir = Join-Path $DataDir 'logs'
 $BackupsDir = Join-Path $DataDir 'backups'
+$PhotoDir = Join-Path $DataDir 'employee_photos'
+$SnapshotDir = Join-Path $DataDir 'attendance_snapshots'
 $PgRoot = Join-Path $AppDir 'PostgreSQL'
 $PgHome = Join-Path $PgRoot 'pgsql'
 $PgBin = Join-Path $PgHome 'bin'
@@ -44,7 +46,7 @@ $InstallLog = Join-Path $LogsDir ('install-' + (Get-Date -Format 'yyyyMMdd-HHmms
 $script:LogReady = $false
 $script:RebootRecommended = $false
 
-foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, (Join-Path $DataDir 'PostgreSQL'))) {
+foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, $PhotoDir, $SnapshotDir, (Join-Path $DataDir 'PostgreSQL'))) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
 }
 
@@ -416,13 +418,13 @@ function New-DiagnosticBundle([string]$Message, [string]$Line, [string]$ErrorTyp
 
 try {
     Protect-Path $DataDir $true
-    foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir)) { Protect-Path $dir $true }
+    foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, $PhotoDir, $SnapshotDir)) { Protect-Path $dir $true }
     [System.IO.File]::WriteAllText($InstallLog, '', [System.Text.UTF8Encoding]::new($false))
     Protect-Path $InstallLog $false
     $script:LogReady = $true
     Read-State
     Set-Stage 'preflight'
-    Write-InstallLog 'Attendance System installer version 1.1.0 starting'
+    Write-InstallLog 'Attendance System installer version 1.2.0 starting'
 
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
@@ -519,7 +521,7 @@ try {
     Complete-Stage 'visual-cpp-runtime'
 
     Set-Stage 'postgres-extract'
-    $requiredPg = @('initdb.exe', 'pg_ctl.exe', 'psql.exe', 'pg_isready.exe', 'createdb.exe', 'postgres.exe', 'pg_controldata.exe')
+    $requiredPg = @('initdb.exe', 'pg_ctl.exe', 'psql.exe', 'pg_isready.exe', 'createdb.exe', 'postgres.exe', 'pg_controldata.exe', 'pg_dump.exe', 'pg_restore.exe')
     $missing = @($requiredPg | Where-Object { -not (Test-Path (Join-Path $PgBin $_)) })
     if ($missing.Count -gt 0) {
         if (Test-Path $PgHome) { Remove-Item -LiteralPath $PgHome -Recurse -Force }
@@ -651,6 +653,7 @@ try {
     if (-not $pgReady) { throw 'PostgreSQL did not become ready within 60 seconds. See the diagnostic bundle and PostgreSQL log.' }
     Complete-Stage 'postgres-service'
 
+    $listenHost = if ($OpenFirewall) { '0.0.0.0' } else { '127.0.0.1' }
     Set-Stage 'database-provisioning'
     if ($null -eq $superuserPassword -or $superuserPassword.Length -lt 8) { throw 'PostgreSQL superuser password is unavailable.' }
     Grant-Sid $SecretsDir $false 'S-1-5-19' 'RX'
@@ -684,6 +687,51 @@ try {
     $script:State['databaseUser'] = $databaseUser
     Save-State
     Complete-Stage 'database-provisioning'
+
+    if ($dbExists -eq '1') {
+        Set-Stage 'pre-upgrade-backup'
+        $preUpgradeDir = Join-Path $BackupsDir 'pre-upgrade'
+        New-Item -ItemType Directory -Force -Path $preUpgradeDir | Out-Null
+        Protect-Path $preUpgradeDir $true
+        $previousVersion = if ($script:State.ContainsKey('version') -and -not [string]::IsNullOrWhiteSpace([string]$script:State['version'])) { [string]$script:State['version'] } else { 'unknown' }
+        $safePrevious = ($previousVersion -replace '[^A-Za-z0-9_.-]', '-')
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $dumpPath = Join-Path $preUpgradeDir ("pre-upgrade-$stamp-from-$safePrevious.dump")
+        $dumpName = Split-Path -Leaf $dumpPath
+        $oldPassword = $env:PGPASSWORD
+        $env:PGPASSWORD = $superuserPassword
+        try {
+            Invoke-Captured 'pre-upgrade-pg-dump' (Join-Path $PgBin 'pg_dump.exe') @('-h', '127.0.0.1', '-p', [string]$PostgresPort, '-U', 'postgres', '-d', $databaseName, '-Fc', '-f', $dumpPath) @(0) | Out-Null
+            if (-not (Test-Path -LiteralPath $dumpPath) -or (Get-Item -LiteralPath $dumpPath).Length -lt 1024) { throw 'The pre-upgrade database backup was not created or is unexpectedly small. No migrations were applied.' }
+            $listOutput = Invoke-Captured 'pre-upgrade-pg-restore-list' (Join-Path $PgBin 'pg_restore.exe') @('--list', $dumpPath) @(0)
+            if ([string]::IsNullOrWhiteSpace([string]$listOutput.Output)) { throw 'The pre-upgrade database backup could not be verified with pg_restore --list. No migrations were applied.' }
+        } finally {
+            if ($null -eq $oldPassword) { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue } else { $env:PGPASSWORD = $oldPassword }
+        }
+        Protect-Path $dumpPath $false
+        $photoCount = if (Test-Path $PhotoDir) { @(Get-ChildItem -LiteralPath $PhotoDir -Recurse -File -ErrorAction SilentlyContinue).Count } else { 0 }
+        $snapshotCount = if (Test-Path $SnapshotDir) { @(Get-ChildItem -LiteralPath $SnapshotDir -Recurse -File -ErrorAction SilentlyContinue).Count } else { 0 }
+        $manifest = [pscustomobject]@{
+            schemaVersion = 1
+            createdAt = (Get-Date).ToString('o')
+            installerVersion = '1.2.0'
+            previousInstallerVersion = $previousVersion
+            database = $databaseName
+            dumpFile = $dumpName
+            dumpBytes = (Get-Item -LiteralPath $dumpPath).Length
+            dumpSha256 = (Get-FileHash -LiteralPath $dumpPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            employeePhotoFiles = $photoCount
+            attendanceSnapshotFiles = $snapshotCount
+            photoDirectory = $PhotoDir
+            snapshotDirectory = $SnapshotDir
+            note = 'Database backup verified with pg_restore --list before migrations. Photo and snapshot files remain in place and are included in the retained ProgramData directory.'
+        }
+        Write-ProtectedText (Join-Path $preUpgradeDir 'pre-upgrade-manifest.json') ($manifest | ConvertTo-Json -Depth 6)
+        $script:State['lastPreUpgradeBackup'] = $dumpPath
+        Save-State
+        Write-InstallLog "Verified pre-upgrade backup: $dumpPath"
+        Complete-Stage 'pre-upgrade-backup'
+    }
 
     Set-Stage 'write-configuration'
     if ($null -eq $jwtKey -or $jwtKey.Length -lt 32) {
@@ -724,7 +772,11 @@ try {
     if ($null -ne $existing -and $null -ne $existing.PSObject.Properties['Vendor'] -and $null -ne $existing.Vendor) { Set-JsonProperty $apiConfig 'Vendor' $existing.Vendor }
     if ($null -eq $apiConfig.PSObject.Properties['Security'] -or $null -eq $apiConfig.Security) { Set-JsonProperty $apiConfig 'Security' ([pscustomobject]@{}) }
     Set-JsonProperty $apiConfig.Security 'DeviceCredentialKeyPath' $DeviceKeyPath
-    Set-JsonProperty $apiConfig 'ASPNETCORE_URLS' "http://0.0.0.0:$ApiPort"
+    Set-JsonProperty $apiConfig 'ASPNETCORE_URLS' "http://${listenHost}:$ApiPort"
+    if ($null -eq $apiConfig.PSObject.Properties['EmployeePhotoStorage'] -or $null -eq $apiConfig.EmployeePhotoStorage) { Set-JsonProperty $apiConfig 'EmployeePhotoStorage' ([pscustomobject]@{}) }
+    Set-JsonProperty $apiConfig.EmployeePhotoStorage 'Path' $PhotoDir
+    if ($null -eq $apiConfig.PSObject.Properties['AttendanceSnapshotStorage'] -or $null -eq $apiConfig.AttendanceSnapshotStorage) { Set-JsonProperty $apiConfig 'AttendanceSnapshotStorage' ([pscustomobject]@{}) }
+    Set-JsonProperty $apiConfig.AttendanceSnapshotStorage 'Path' $SnapshotDir
     if ($null -ne $apiConfig.PSObject.Properties['Serilog'] -and $null -ne $apiConfig.Serilog -and $null -ne $apiConfig.Serilog.PSObject.Properties['WriteTo']) {
         foreach ($sink in @($apiConfig.Serilog.WriteTo)) { if ($null -ne $sink -and $null -ne $sink.PSObject.Properties['Name'] -and $sink.Name -eq 'File') { if ($null -eq $sink.PSObject.Properties['Args']) { Set-JsonProperty $sink 'Args' ([pscustomobject]@{}) }; Set-JsonProperty $sink.Args 'path' (Join-Path $LogsDir 'api-.log') } }
     }
@@ -738,6 +790,10 @@ try {
     Set-JsonProperty $workerConfig.License 'AllowRemoteSignup' $false
     if ($null -eq $workerConfig.PSObject.Properties['Security'] -or $null -eq $workerConfig.Security) { Set-JsonProperty $workerConfig 'Security' ([pscustomobject]@{}) }
     Set-JsonProperty $workerConfig.Security 'DeviceCredentialKeyPath' $DeviceKeyPath
+    if ($null -eq $workerConfig.PSObject.Properties['EmployeePhotoStorage'] -or $null -eq $workerConfig.EmployeePhotoStorage) { Set-JsonProperty $workerConfig 'EmployeePhotoStorage' ([pscustomobject]@{}) }
+    Set-JsonProperty $workerConfig.EmployeePhotoStorage 'Path' $PhotoDir
+    if ($null -eq $workerConfig.PSObject.Properties['AttendanceSnapshotStorage'] -or $null -eq $workerConfig.AttendanceSnapshotStorage) { Set-JsonProperty $workerConfig 'AttendanceSnapshotStorage' ([pscustomobject]@{}) }
+    Set-JsonProperty $workerConfig.AttendanceSnapshotStorage 'Path' $SnapshotDir
     if ($null -ne $workerConfig.PSObject.Properties['Serilog'] -and $null -ne $workerConfig.Serilog -and $null -ne $workerConfig.Serilog.PSObject.Properties['WriteTo']) {
         foreach ($sink in @($workerConfig.Serilog.WriteTo)) { if ($null -ne $sink -and $null -ne $sink.PSObject.Properties['Name'] -and $sink.Name -eq 'File') { if ($null -eq $sink.PSObject.Properties['Args']) { Set-JsonProperty $sink 'Args' ([pscustomobject]@{}) }; Set-JsonProperty $sink.Args 'path' (Join-Path $LogsDir 'worker-.log') } }
     }
@@ -752,6 +808,8 @@ try {
     Grant-Sid $SecretsDir $false 'S-1-5-19' 'RX'
     Grant-Sid $LogsDir $true 'S-1-5-19' 'M'
     Grant-Sid $BackupsDir $true 'S-1-5-19' 'M'
+    Grant-Sid $PhotoDir $true 'S-1-5-19' 'M'
+    Grant-Sid $SnapshotDir $true 'S-1-5-19' 'M'
     Complete-Stage 'write-configuration'
 
     Set-Stage 'database-migrations'
@@ -759,6 +817,8 @@ try {
     try {
         Invoke-SetupTool 'migrate' 'database-migrate'
         Invoke-SetupTool 'configure-defaults' 'database-defaults'
+        $backupSqlPath = $BackupsDir.Replace("'", "''")
+        Invoke-PsqlInput $databaseName ("INSERT INTO app_settings (key, value, updated_at) VALUES ('BackupDirectory', '" + $backupSqlPath + "', now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now() WHERE app_settings.value = 'backups';") 'database-backup-directory' $databasePassword $databaseUser
     } finally { Remove-Item Env:ConnectionStrings__Default -ErrorAction SilentlyContinue }
     $migrationCount = (Invoke-PsqlQuery $databaseName 'SELECT COUNT(*) FROM "__EFMigrationsHistory"' 'migration-count' $databasePassword $databaseUser).Trim()
     if ([int]$migrationCount -lt 1) { throw 'No Entity Framework migrations were applied.' }
@@ -783,7 +843,7 @@ try {
         Invoke-Process ("service-dependency-$name") 'sc.exe' ('config ' + $name + ' depend= AttendanceSystemPostgres') | Out-Null
         Invoke-Process ("service-recovery-$name") 'sc.exe' ('failure ' + $name + ' reset= 86400 actions= restart/5000/restart/5000/restart/5000') | Out-Null
         Invoke-Process ("service-recovery-flag-$name") 'sc.exe' ('failureflag ' + $name + ' 1') | Out-Null
-        New-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -Name Environment -PropertyType MultiString -Value @('ASPNETCORE_ENVIRONMENT=Production', 'DOTNET_ENVIRONMENT=Production', "ASPNETCORE_URLS=http://0.0.0.0:$ApiPort") -Force | Out-Null
+        New-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -Name Environment -PropertyType MultiString -Value @('ASPNETCORE_ENVIRONMENT=Production', 'DOTNET_ENVIRONMENT=Production', "ASPNETCORE_URLS=http://${listenHost}:$ApiPort", ("PATH=" + $PgBin + ';' + $env:Path)) -Force | Out-Null
     }
     Grant-Sid $AppDir $true 'S-1-5-19' 'RX'
     Grant-Sid $DataDir $false 'S-1-5-19' 'RX'
@@ -829,7 +889,7 @@ try {
     Write-InstallLog 'Installation complete; the application is unactivated until the owner activates it.'
     Write-InstallLog "URL: http://localhost:$ApiPort/onboarding"
     Write-InstallLog 'Customer data, activation state, secrets, logs and backups remain under the data directory.'
-    $script:State['version'] = '1.1.0'
+    $script:State['version'] = '1.2.0'
     $script:State['completedAt'] = (Get-Date).ToString('o')
     Save-State
     Complete-Stage 'installation'

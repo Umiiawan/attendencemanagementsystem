@@ -45,4 +45,10 @@ public interface IEmployeeService
         Guid overrideId,
         CancellationToken cancellationToken);
     Task<Result<EmployeeSyncResult>> SyncAsync(Guid employeeId, CancellationToken cancellationToken);
+
+    // Photo management
+    Task<Result<EmployeePhotoDto>> UploadPhotoAsync(Guid id, Stream stream, string contentType, CancellationToken cancellationToken);
+    Task<Result<Stream>> GetPhotoAsync(Guid id, CancellationToken cancellationToken);
+    Task<Result> DeletePhotoAsync(Guid id, CancellationToken cancellationToken);
+    Task<Result<EmployeeDto>> RemovePhotoAsync(Guid id, CancellationToken cancellationToken);
 }

@@ -6,8 +6,8 @@ const ROOT = path.resolve(process.cwd(), '..');
 const BUILD = path.join(ROOT, 'docs', 'customer-pdf', '_build');
 const SHOTS = '../../screenshots';
 const OUT = path.join(ROOT, 'release', 'customer');
-const VERSION = '1.0.0';
-const DATE = '8 December 2026';
+const VERSION = '1.2.0';
+const DATE = '22 December 2026';
 await mkdir(BUILD, { recursive: true });
 await mkdir(OUT, { recursive: true });
 
@@ -40,7 +40,7 @@ function toc(doc) {
       <tr><th>Database</th><td>PostgreSQL 16</td></tr>
       <tr><th>Frontend</th><td>React single-page application served by the API on the same origin</td></tr>
       <tr><th>Verification</th><td>Backend, PostgreSQL and browser suites executed on an isolated environment. Hardware not physically verified.</td></tr>
-      <tr><th>Status</th><td>The Windows installer executable has <strong>not</strong> been compiled or verified. See the Installation Guide.</td></tr>
+      <tr><th>Status</th><td>The Windows installer candidate is prepared; Windows installation and acceptance remain <strong>pending</strong>. See the Installation Guide.</td></tr>
     </table>
     <p class="small">Product names and brands are the property of their respective owners. Hikvision and ZKTeco references describe interoperability work only; no vendor endorsement is implied.</p>
   </section>`;
@@ -69,12 +69,12 @@ documents.push({
       <ul><li>Installation-time-zone attendance processing across day and overnight shifts.</li>
       <li>Employee, department, shift, punch-policy and holiday management.</li><li>Hikvision ISAPI device integration (code-level; physical devices not yet verified).</li>
       <li>Role-based access, licence enforcement, encrypted device credentials, backup and restore.</li><li>First-run setup wizard, reports in Excel and PDF, audit history and diagnostics.</li></ul>
-      ${note('Important limitation', 'ZKTeco devices are not supported in this build: the Windows vendor SDK is not installed or bundled. Physical Hikvision door control and event pull have not been verified against hardware. Do not promise production go-live on hardware until the acceptance tests in the Hardware Compatibility document are completed.', 'warn')}` },
+      ${note('Important limitation', 'ZKTeco TCP read-only attendance pull is implemented (16/40-byte records); ZKTeco PUSH/ADMS and vendor SDK writes remain unsupported. Physical Hikvision and ZKTeco devices have not been verified. Do not promise production go-live on hardware until the acceptance tests in the Hardware Compatibility document are completed.', 'warn')}` },
     { title: '2. Installation prerequisites', lede: 'Prepare the host before running the installer or services.', html: `
       <h2>Server host</h2>
       <ul><li>Windows 10/11 or Windows Server 2019 or later, 64-bit, 4 GB RAM minimum (8 GB recommended).</li>
-      <li>.NET 8 runtime or the self-contained publication provided by the release package.</li>
-      <li>PostgreSQL 16 installed locally on port 5432, with a dedicated database and application role.</li>
+      <li>Self-contained .NET 8 applications are bundled; no separate .NET runtime installation is required.</li>
+      <li>PostgreSQL 16.16 is bundled and initialized by the installer; no separate PostgreSQL installation is required.</li>
       <li>Fixed private LAN address; no inbound internet access is required.</li><li>Administrator rights for the one-time installation and service registration.</li></ul>
       <h2>Client browsers</h2>
       <p>A current Chromium-based browser, Microsoft Edge or Safari on the same local network. Mobile browsers can use the responsive layout over the LAN.</p>
@@ -82,7 +82,7 @@ documents.push({
       <ul><li>Decide the installation time zone (for example <span class="mono">Asia/Karachi</span>).</li>
       <li>Record the PostgreSQL host, port, database and role in a protected location.</li>
       <li>Have the licence file (if issued) and the device network details ready.</li></ul>
-      ${note('Installer status', 'The offline installer source is complete and bundles PostgreSQL 16.10 and the VC++ runtime, but the executable was not compiled or executed in this macOS environment. Compile it on Windows or with the GitHub Actions workflow and complete the Windows acceptance checklist before customer delivery. Treat Windows runtime support as unverified until then.')}` },
+      ${note('Installer status', 'The offline installer source is prepared for version 1.2.0 and bundles PostgreSQL 16.16 and the VC++ runtime, but the executable was not compiled or executed in this macOS environment. Compile it on Windows or with the GitHub Actions workflow and complete the Windows acceptance checklist before customer delivery. Treat Windows runtime support as unverified until then.')}` },
     { title: '3. First login', lede: 'Owner activation, one-time administrator signup and company setup.', html: `
       <p>The first run is a single onboarding flow. The software owner activates the six-month subscription with the confidential activation credential; until that succeeds, administrator signup is refused. The customer then creates the only public administrator account, and public signup closes permanently. The one-time signup is accepted only from the server itself.</p>
       <h2>Order of steps</h2>
@@ -163,7 +163,7 @@ documents.push({
       <table><thead><tr><th>Area</th><th>Status in this release</th></tr></thead><tbody>
         <tr><td>Windows installer executable</td><td><strong>Not compiled or verified.</strong> Manual lab deployment only.</td></tr>
         <tr><td>Hikvision hardware</td><td>ISAPI implementation present; no physical device verification, no biometric enrolment over ISAPI.</td></tr>
-        <tr><td>ZKTeco</td><td>Unsupported. Vendor Windows SDK absent; all operations report the precise failure.</td></tr>
+        <tr><td>ZKTeco</td><td>Read-only TCP attendance pull implemented (16/40-byte records); PUSH/ADMS, vendor SDK writes and physical acceptance remain outstanding.</td></tr>
         <tr><td>Access-schedule authoring</td><td>Not implemented. The capability flag is informational only.</td></tr>
         <tr><td>Leave records</td><td>Not implemented; approved leave is never inferred.</td></tr></tbody></table>
       <p>Next: complete the acceptance matrix, verify hardware in a lab, then compile and test the Windows installer. This release is not certified for production go-live.</p>` }
@@ -288,9 +288,9 @@ documents.push({
       ${img('18-setup-device.png', 'Setup wizard, device step.')}` },
     { title: '20. Known limitations', html: `
       <table><thead><tr><th>Limitation</th><th>Impact</th></tr></thead><tbody>
-        <tr><td>Windows installer not compiled or verified</td><td>No verified one-click Windows installation.</td></tr>
+        <tr><td>Windows installer acceptance pending</td><td>Candidate prepared; Windows execution still required.</td></tr>
         <tr><td>Hikvision physical verification pending</td><td>Do not claim production hardware readiness.</td></tr>
-        <tr><td>ZKTeco SDK absent</td><td>ZKTeco devices cannot be used.</td></tr>
+        <tr><td>ZKTeco physical acceptance pending</td><td>Read-only TCP implemented; do not claim PUSH/ADMS or verified hardware.</td></tr>
         <tr><td>Biometric enrolment over ISAPI not implemented</td><td>Enrol on the device; the app stores no templates.</td></tr>
         <tr><td>Access-schedule template authoring not implemented</td><td>Configure schedules on the device.</td></tr>
         <tr><td>Leave records absent</td><td>Approved leave is never inferred.</td></tr>
@@ -345,7 +345,7 @@ documents.push({
       <li>Provision the owner activation credential interactively: <span class="mono">AttendanceSystem.Setup.exe owner-credential set</span>. It writes only a BCrypt hash to <span class="mono">%ProgramData%\\AttendanceSystem\\secrets\\owner-credential.hash</span> with restrictive permissions. Never pass the credential on the command line and never send it to the customer.</li>
       <li>Register the API and Worker as Windows services (for example with <span class="mono">sc.exe create</span>), using the service account and the protected configuration environment.</li>
       <li>Start both services and confirm <span class="mono">http://HOST:5000/health</span> returns Healthy. Open <span class="mono">/onboarding</span>: the owner enters the credential, the customer creates the one-time administrator, and company setup completes.</li></ol>
-      ${note('Installer status', 'The offline Inno Setup source is complete: it bundles PostgreSQL 16.10 x64 and the VC++ runtime, creates the database and applies all migrations, generates protected database/JWT/device secrets, registers automatic PostgreSQL/API/Worker services, opens /onboarding, ships only the owner BCrypt hash under ProgramData, and preserves the database, subscription and encryption keys during repair/upgrade and by default during uninstall. The executable itself has not been compiled or executed in this macOS environment; build it on Windows or with the provided workflow and complete the Windows acceptance checklist.')}
+      ${note('Installer status', 'The offline Inno Setup source is complete: it bundles PostgreSQL 16.16 x64 and the VC++ runtime, creates the database and applies all migrations, generates protected database/JWT/device secrets, registers automatic PostgreSQL/API/Worker services, opens /onboarding, ships only the owner BCrypt hash under ProgramData, preserves the database, subscription and encryption keys during repair/upgrade and by default during uninstall, and now creates a verified pre-upgrade database backup before migrations. The executable itself has not been compiled or executed in this macOS environment; build it on Windows or with the provided workflow and complete the Windows acceptance checklist.')}
       ${note('Owner credential hash', 'The hash is a verifier, not plaintext, but it is still sensitive. Protect it with SYSTEM/Administrators-only permissions and use a long unique passphrase. A local administrator can replace the file, which is one of the documented offline limitations.', 'warn')}` },
     { title: '6. Configuration reference', html: `
       ${table(['Setting', 'Purpose'], [
@@ -426,7 +426,7 @@ documents.push({
       <p>This document separates three things that are often confused: code that exists, code that has been exercised against a device, and hardware that has been formally accepted. Only the first is true for device integrations in this release unless stated otherwise.</p>
       ${table(['Vendor', 'Code status', 'Physical verification', 'Support statement'], [
         ['Hikvision (ISAPI)', 'Implemented', 'Not performed', 'Do not advertise as production-verified'],
-        ['ZKTeco', 'Explicitly unsupported', 'Not possible', 'Cannot be used in this build']])}
+        ['ZKTeco TCP', 'Implemented read-only', 'Not performed', 'Do not advertise as production-verified; PUSH/ADMS unsupported']])}
       ${note('No simulated success', 'Unsupported operations return an explicit error code and message. The application never reports a successful device operation that did not occur.')}`, },
     { title: '2. Hikvision ISAPI implementation status', html: `
       <p>The Hikvision driver speaks ISAPI over HTTP/HTTPS with digest authentication. Implemented code paths cover connection testing, device information, attendance event pull, access event pull, employee record synchronization, card references, door status, unlock/lock and health checks.</p>
@@ -455,14 +455,16 @@ documents.push({
       <li>Door status, unlock and lock timing, relay behaviour and anti-repeat.</li><li>Behaviour after device reboot, network loss and credential rotation.</li>
       <li>Access event format differences between firmware families.</li></ul>
       ${note('Honest status', 'Treat Hikvision as “implemented, not hardware-verified”. A successful code test does not prove a door will open.', 'warn')}` },
-    { title: '5. ZKTeco SDK requirements and unsupported status', html: `
-      <p>ZKTeco integration requires the vendor Windows COM/x86-x64 SDK (zkemkeeper / PullSDK), which is not redistributed with this repository and is not installed. The driver therefore reports no capabilities and rejects every operation with <span class="mono">MissingSdk</span> on Windows or <span class="mono">UnsupportedPlatform</span> elsewhere.</p>
-      ${table(['Requirement', 'Status'], [
-        ['Windows host', 'Required for any ZKTeco attempt'],
-        ['Vendor SDK registered (COM)', 'Not present'],
-        ['32/64-bit matching runtime', 'Not configured'],
-        ['Supported in this build', 'No']])}
-      ${note('Do not sell ZKTeco capability', 'Configuring a ZKTeco device in the UI does not make it work. The device remains unusable and synchronization reports the missing SDK.', 'stop')}` },
+    { title: '5. ZKTeco read-only TCP status', html: `
+      <p>ZKTeco TCP/IP port 4370 read-only attendance pull is implemented without a vendor SDK. Buffered attendance commands 1503/1504 are used and 16-byte and 40-byte records are parsed; 40-byte layout matches the public pyzk 0.9 parser. Unsupported record sizes are rejected explicitly.</p>
+      ${table(['Capability', 'Status'], [
+        ['TCP read-only attendance pull', 'Implemented; simulated TCP tests only'],
+        ['16-byte / 40-byte records', 'Implemented and tested'],
+        ['Other record sizes', 'Rejected as IncompatibleFirmware'],
+        ['Physical verification', 'Not performed'],
+        ['ZKTeco PUSH/ADMS', 'Unsupported'],
+        ['Employee/card/door writes, enrollment, access events', 'Unsupported; no command sent']])}
+      ${note('Do not overclaim', 'ZKTeco TCP is code-level only. Do not advertise PUSH/ADMS, vendor SDK integration or verified physical hardware. Unsupported operations must return explicit errors.', 'warn')}` },
     { title: '6. Device-side biometric enrolment', html: `
       <p>Fingerprint and face templates stay on the device. Enrol employees on the reader itself, then map the device user to the application employee code and, where applicable, the card reference. The application stores no templates and cannot clone or export them.</p>
       <ol><li>Create the employee in the application with a code matching the device user ID.</li><li>Enrol the biometric on the device.</li><li>Synchronize the employee record (and card reference) from the application.</li><li>Verify a real punch appears in the attendance log.</li></ol>` },
@@ -476,13 +478,13 @@ documents.push({
       ${table(['Symptom', 'Safe action'], [
         ['Diagnostics: NetworkUnreachable', 'Ping/route check from the Worker host; verify address and port. Do not change credentials blindly.'],
         ['Diagnostics: InvalidCredentials', 'Verify the integration account and password; update credentials in the Credentials tab.'],
-        ['Diagnostics: UnsupportedPlatform / MissingSdk', 'ZKTeco is unsupported; stop and escalate.'],
+        ['Diagnostics: UnsupportedOperation / IncompatibleFirmware', 'Check protocol capability, firmware record format and physical acceptance status; do not guess or fabricate attendance.'],
         ['Door command rejected', 'Check licence mode, role, driver capability and the anti-repeat window.'],
         ['Events not appearing', 'Confirm cursor, device clock, event pull permissions and quarantine.'],
         ['Credential decryption failure', 'Restore the original key file; never regenerate it.']])}
       ${note('Physical safety', 'Never test door commands on an occupied secure door without a planned safe procedure and an operator at the door. This release does not authorise physical door testing as part of standard QA.')}` },
     { title: '9. What not to claim', html: `
-      <ul><li>Do not claim Hikvision hardware has been verified or accepted.</li><li>Do not claim ZKTeco support of any kind.</li>
+      <ul><li>Do not claim Hikvision hardware has been verified or accepted.</li><li>Do not claim ZKTeco PUSH/ADMS, vendor SDK writes, or physical hardware verification.</li>
       <li>Do not claim biometric enrolment, template backup or face recognition.</li>
       <li>Do not claim access-schedule template push.</li><li>Do not claim the Windows installer works until it is compiled and verified.</li></ul>
       <p class="small">This document is part of the customer release documentation for Attendance System ${VERSION}. It must be revised after physical acceptance testing.</p>` }

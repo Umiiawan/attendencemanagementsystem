@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
 using AttendanceSystem.Application.Settings;
 using AttendanceSystem.Infrastructure;
 using AttendanceSystem.Infrastructure.Persistence;
@@ -52,7 +55,7 @@ try
         case "backup":
             return await BackupAsync(scope.ServiceProvider.GetRequiredService<AttendanceSystem.Infrastructure.Services.BackupService>());
         case "restore":
-            return await RestoreAsync(connectionString, args);
+            return await RestoreAsync(connectionString, args, builder.Configuration, builder.Environment.ContentRootPath);
         case "configure-defaults":
             await ConfigureDefaultsAsync(db, scope.ServiceProvider.GetRequiredService<ISystemSettingsService>());
             return 0;
@@ -220,7 +223,7 @@ static async Task<int> BackupAsync(AttendanceSystem.Infrastructure.Services.Back
     return outcome.Succeeded ? 0 : 1;
 }
 
-static async Task<int> RestoreAsync(string connectionString, string[] args)
+static async Task<int> RestoreAsync(string connectionString, string[] args, IConfiguration configuration, string contentRoot)
 {
     // Restore is destructive by nature and is gated behind an explicit flag and a safety backup.
     var fileIndex = Array.IndexOf(args, "--file");
@@ -272,8 +275,103 @@ static async Task<int> RestoreAsync(string connectionString, string[] args)
     await process.WaitForExitAsync();
     var error = await stderr;
     if (process.ExitCode != 0) { Console.Error.WriteLine($"Restore failed with exit code {process.ExitCode}: {error}"); return 1; }
+    if (await RestoreAssets(file, configuration, contentRoot) != 0) return 1;
     Console.WriteLine("Restore completed. Start the API and verify /health and a login before resuming operations.");
     return 0;
+}
+
+static async Task<int> RestoreAssets(string dumpPath, IConfiguration configuration, string contentRoot)
+{
+    var archivePath = dumpPath + ".assets.zip";
+    if (!File.Exists(archivePath))
+    {
+        Console.WriteLine("Restore complete: no image assets archive was found beside the database dump; database images were not restored.");
+        return 0;
+    }
+    try
+    {
+        string Root(string key, string folder)
+        {
+            var configured = configuration[key];
+            if (!string.IsNullOrWhiteSpace(configured))
+                return Path.GetFullPath(Path.IsPathRooted(configured) ? configured : Path.Combine(contentRoot, configured));
+            return Path.GetFullPath(Path.Combine(contentRoot, folder));
+        }
+        var roots = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["employee_photos"] = Root("EmployeePhotoStorage:Path", "employee_photos"),
+            ["attendance_snapshots"] = Root("AttendanceSnapshotStorage:Path", "attendance_snapshots")
+        };
+        using var archive = ZipFile.OpenRead(archivePath);
+        var manifestEntries = archive.Entries.Where(entry => entry.FullName == "manifest.json").ToArray();
+        if (manifestEntries.Length != 1)
+        {
+            Console.Error.WriteLine("Image asset restore refused: archive is missing a unique manifest.json; image assets and their database dump cannot be proven to match.");
+            return 1;
+        }
+        using (var manifestStream = manifestEntries[0].Open())
+        using (var manifest = JsonDocument.Parse(manifestStream))
+        {
+            var root = manifest.RootElement;
+            if (!root.TryGetProperty("Version", out var version) || version.GetInt32() != 1 ||
+                !root.TryGetProperty("DumpFileName", out var dumpFileName) ||
+                dumpFileName.GetString() != Path.GetFileName(dumpPath) ||
+                !root.TryGetProperty("DumpBytes", out var dumpBytes) ||
+                dumpBytes.GetInt64() != new FileInfo(dumpPath).Length ||
+                !root.TryGetProperty("DumpSha256", out var dumpHash))
+            {
+                Console.Error.WriteLine("Image asset restore refused: archive manifest does not match this database dump.");
+                return 1;
+            }
+            string actualHash;
+            await using (var dumpStream = File.OpenRead(dumpPath))
+                actualHash = Convert.ToHexString(await SHA256.HashDataAsync(dumpStream));
+            if (!string.Equals(actualHash, dumpHash.GetString(), StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine("Image asset restore refused: database dump hash does not match the image archive manifest.");
+                return 1;
+            }
+        }
+        const int maxEntries = 100_000;
+        const long maxEntryBytes = 256L * 1024 * 1024;
+        const long maxTotalBytes = 8L * 1024 * 1024 * 1024;
+        long totalBytes = 0;
+        var candidates = new List<(ZipArchiveEntry Entry, string Destination)>();
+        foreach (var entry in archive.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.Name) || entry.FullName == "manifest.json") continue;
+            if (candidates.Count >= maxEntries) { Console.Error.WriteLine("Image asset restore refused: archive contains too many entries."); return 1; }
+            if (entry.Length < 0 || entry.Length > maxEntryBytes) { Console.Error.WriteLine("Image asset restore refused: archive entry exceeds the safe size limit."); return 1; }
+            totalBytes = checked(totalBytes + entry.Length);
+            if (totalBytes > maxTotalBytes) { Console.Error.WriteLine("Image asset restore refused: archive exceeds the safe total extraction size."); return 1; }
+            var segments = entry.FullName.Split('/');
+            if (segments.Length < 2 || !roots.TryGetValue(segments[0], out var root)) { Console.Error.WriteLine("Image asset restore refused: archive contains an unexpected folder."); return 1; }
+            var relative = string.Join('/', segments.Skip(1));
+            if (relative.Split('/').Any(segment => segment is ".." or "." or "")) { Console.Error.WriteLine("Image asset restore refused: archive contains an unsafe path."); return 1; }
+            var destination = Path.GetFullPath(Path.Combine(root, relative));
+            var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+            if (!destination.StartsWith(prefix, StringComparison.Ordinal)) { Console.Error.WriteLine("Image asset restore refused: archive path escapes its target directory."); return 1; }
+            candidates.Add((entry, destination));
+        }
+        var restored = 0;
+        foreach (var (entry, destination) in candidates)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            entry.ExtractToFile(destination, overwrite: true);
+            if (!OperatingSystem.IsWindows())
+            {
+                try { File.SetUnixFileMode(destination, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch (IOException) { }
+            }
+            restored++;
+        }
+        Console.WriteLine($"Image assets restored: {restored} file(s).");
+        return 0;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+    {
+        Console.Error.WriteLine($"Image asset restore failed: {exception.Message}");
+        return 1;
+    }
 }
 
 static async Task ShowInstallationStatusAsync(InstallationStatusService service)

@@ -29,6 +29,16 @@ export function useEmployees(page: number, search: string, status: string) {
   return { ...query, create, update, remove };
 }
 
+export async function uploadEmployeePhoto(id: string, file: File) {
+  const form = new FormData();
+  form.append('file', file);
+  return (await api.post(`/employees/${id}/photo`, form, { headers: { 'Content-Type': 'multipart/form-data' } })).data;
+}
+
+export async function removeEmployeePhoto(id: string) {
+  await api.delete(`/employees/${id}/photo`);
+}
+
 export function useAccessLevels() {
   return useQuery({ queryKey: ['access-levels', 'options'], queryFn: async () => (await api.get<AccessLevelDto[]>('/access-levels')).data });
 }

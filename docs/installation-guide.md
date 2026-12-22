@@ -4,7 +4,7 @@
 > and is activated by the software owner with a confidential credential. See
 > [commercial-license.md](commercial-license.md).
 
-> **Status (installer 1.1.0):** the offline installer source, bundled PostgreSQL 16.10 payload, VC++ runtime,
+> **Status (installer 1.2.0):** the offline installer source, bundled PostgreSQL 16.16 payload, VC++ runtime,
 > recovery/diagnostics logic and GitHub Actions build plus runtime-acceptance workflow are complete. The executable
 > was **not compiled or executed in this macOS build environment**. Windows installation, reboot, repair, upgrade,
 > uninstall and Windows 10/11 desktop acceptance remain **BLOCKED** until the workflow and desktop checklist in the
@@ -18,7 +18,7 @@
 - A stable LAN address; internet access is **not** required during installation or operation.
 - Supported browser: current Edge, Chrome, Firefox or Safari.
 - **No separate installation of Node.js, .NET SDK, Docker or PostgreSQL is required.** The installer bundles the
-  self-contained applications, PostgreSQL 16.10 x64 and the VC++ runtime.
+  self-contained applications, PostgreSQL 16.16 x64 and the VC++ runtime.
 
 ## Owner preparation (before delivery)
 
@@ -80,16 +80,17 @@ rotate every installed system if the credential may have leaked. See
    rights, disk space, an existing installation and the offline payloads.
 2. Choose the installation directory (default `C:\AttendanceSystem`).
 3. The installer copies the self-contained API, Worker, Setup, compiled frontend, docs and PDFs; it creates
-   `C:\ProgramData\AttendanceSystem\{config,secrets,logs,backups,PostgreSQL}` with restrictive ACLs.
-4. It extracts the bundled PostgreSQL 16.10 payload, initializes the data directory, configures localhost-only
+   `C:\ProgramData\AttendanceSystem\{config,secrets,logs,backups,PostgreSQL,employee_photos,attendance_snapshots}` with restrictive ACLs.
+4. It extracts the bundled PostgreSQL 16.16 payload, initializes the data directory, configures localhost-only
    access and starts the `AttendanceSystemPostgres` service.
 5. It creates a unique `attendance_app` role and `attendance` database, generates the JWT key, database password and
    device-credential key, writes protected configuration, and applies **all eight migrations** plus default master
    data.
 6. It registers `AttendanceSystemApi` and `AttendanceSystemWorker` as automatic Windows services with restart
    actions, a PostgreSQL dependency and service-specific `Production` environment settings.
-7. It chooses a free API port (starting at 5000), adds a Domain/Private firewall rule if the task is selected, and
-   opens `http://localhost:<port>/onboarding`.
+7. It chooses a free API port (starting at 5000). By default the API binds `127.0.0.1`; only when the LAN task is
+   explicitly selected does it bind all interfaces and add the scoped Domain/Private firewall rule. It opens
+   `http://localhost:<port>/onboarding`.
 8. The software owner enters the confidential activation credential. The backend creates the six-calendar-month
    subscription.
 9. The customer creates the one-time administrator account. Signup is accepted only from the server itself and is
@@ -115,7 +116,8 @@ License page or the collapsible *Existing installation* section on the login pag
 ## Upgrade and repair
 
 Run the newer installer. It stops the services before replacing binaries, preserves
-`C:\ProgramData\AttendanceSystem` (database, subscription, config, secrets, logs, backups), applies new migrations,
+`C:\ProgramData\AttendanceSystem` (database, subscription, config, secrets, logs, backups, employee photos and snapshots),
+creates and verifies a pre-upgrade database backup under `backups\pre-upgrade`, applies new migrations,
 re-registers the services with the current paths and restarts them. Do not delete the ProgramData folder during an
 upgrade; doing so destroys the subscription and customer data.
 

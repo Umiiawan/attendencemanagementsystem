@@ -4,7 +4,7 @@ import { createHubConnection } from '../signalr';
 
 export type HubState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
-export function useHub<T>(path: '/ws/attendance' | '/ws/doors' | '/ws/devices', handlers: Record<string, (payload: T) => void>) {
+export function useHub<T>(path: '/ws/attendance' | '/ws/doors' | '/ws/devices', handlers: Record<string, (payload: T) => void>, onReconnected?: () => void) {
   const [state, setState] = useState<HubState>('connecting');
   const handlerRef = useRef(handlers);
   handlerRef.current = handlers;
@@ -15,7 +15,7 @@ export function useHub<T>(path: '/ws/attendance' | '/ws/doors' | '/ws/devices', 
       connection.on(name, (payload: T) => { if (!closed) handlerRef.current[name]?.(payload); });
     }
     connection.onreconnecting(() => setState('reconnecting'));
-    connection.onreconnected(() => setState('connected'));
+    connection.onreconnected(() => { setState('connected'); onReconnected?.(); });
     connection.onclose(() => setState('disconnected'));
     void connection.start().then(() => setState('connected')).catch(() => setState('disconnected'));
     return () => { closed = true; void connection.stop(); };

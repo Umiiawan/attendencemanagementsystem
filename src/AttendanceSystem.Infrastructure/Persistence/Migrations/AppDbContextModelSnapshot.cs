@@ -187,6 +187,60 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.ToTable("attendance_punch_pairs", (string)null);
                 });
 
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppAttendanceSnapshot", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("AttendanceLogId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("attendance_log_id");
+
+                    b.Property<DateTimeOffset>("CapturedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("captured_at");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("content_type");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid?>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<Guid?>("EmployeeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("employee_id");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("storage_key");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AttendanceLogId")
+                        .IsUnique()
+                        .HasDatabaseName("idx_attendance_snapshots_event");
+
+                    b.HasIndex("CapturedAt")
+                        .HasDatabaseName("idx_attendance_snapshots_captured");
+
+                    b.HasIndex("DeviceId");
+
+                    b.HasIndex("EmployeeId");
+
+                    b.ToTable("attendance_snapshots", (string)null);
+                });
+
             modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppAttendanceSummary", b =>
                 {
                     b.Property<Guid>("Id")
@@ -498,6 +552,152 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.ToTable("devices", (string)null);
                 });
 
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDeviceNotification", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("category");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("DedupKey")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("dedup_key");
+
+                    b.Property<Guid?>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<string>("DeviceName")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("device_name");
+
+                    b.Property<Guid?>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("message");
+
+                    b.Property<DateTimeOffset?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("resolved_at");
+
+                    b.Property<string>("Severity")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("severity");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("title");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("idx_device_notifications_created");
+
+                    b.HasIndex("DedupKey")
+                        .HasDatabaseName("idx_device_notifications_dedup");
+
+                    b.HasIndex("DeviceId", "Category", "CreatedAt")
+                        .HasDatabaseName("idx_device_notifications_device_category");
+
+                    b.ToTable("device_notifications", (string)null);
+                });
+
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDeviceNotificationRead", b =>
+                {
+                    b.Property<Guid>("NotificationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("notification_id");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTimeOffset>("ReadAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("read_at");
+
+                    b.HasKey("NotificationId", "UserId");
+
+                    b.HasIndex("UserId")
+                        .HasDatabaseName("idx_device_notification_reads_user");
+
+                    b.ToTable("device_notification_reads", (string)null);
+                });
+
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDiscoverySetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AuthorizedInterfaceIds")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("authorized_interface_ids");
+
+                    b.Property<bool>("AutoDiscoveryEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("auto_discovery_enabled");
+
+                    b.Property<DateTimeOffset?>("LastCompletedScanAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_completed_scan_at");
+
+                    b.Property<int>("LastScanResultCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("last_scan_result_count");
+
+                    b.Property<string>("LastScanState")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("last_scan_state");
+
+                    b.Property<bool>("PeriodicDiscoveryEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("periodic_discovery_enabled");
+
+                    b.Property<int>("PeriodicIntervalSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("periodic_interval_seconds");
+
+                    b.Property<bool>("ScanOnNetworkChanges")
+                        .HasColumnType("boolean")
+                        .HasColumnName("scan_on_network_changes");
+
+                    b.Property<bool>("ScanOnStartup")
+                        .HasColumnType("boolean")
+                        .HasColumnName("scan_on_startup");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("app_discovery_settings", (string)null);
+                });
+
             modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDoor", b =>
                 {
                     b.Property<Guid>("Id")
@@ -678,6 +878,20 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.Property<DateOnly?>("JoinedAt")
                         .HasColumnType("date")
                         .HasColumnName("joined_at");
+
+                    b.Property<string>("PhotoContentType")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("photo_content_type");
+
+                    b.Property<long?>("PhotoSizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("photo_size_bytes");
+
+                    b.Property<string>("PhotoStorageKey")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("photo_storage_key");
 
                     b.Property<Guid?>("PunchPolicyId")
                         .HasColumnType("uuid")
@@ -905,6 +1119,29 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("holiday_calendars", (string)null);
+                });
+
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppImagePrivacySetting", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("integer")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("SnapshotCollectionEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("snapshot_collection_enabled");
+
+                    b.Property<int>("SnapshotRetentionDays")
+                        .HasColumnType("integer")
+                        .HasColumnName("snapshot_retention_days");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("app_image_privacy_settings", (string)null);
                 });
 
             modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppInstallationState", b =>
@@ -1589,6 +1826,25 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppAttendanceSnapshot", b =>
+                {
+                    b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppAttendanceLog", null)
+                        .WithMany()
+                        .HasForeignKey("AttendanceLogId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppDevice", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppEmployee", null)
+                        .WithMany()
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
             modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppAttendanceSummary", b =>
                 {
                     b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppEmployee", "Employee")
@@ -1613,6 +1869,29 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("DefaultPunchPolicy");
+                });
+
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDeviceNotification", b =>
+                {
+                    b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppDevice", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDeviceNotificationRead", b =>
+                {
+                    b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppDeviceNotification", null)
+                        .WithMany()
+                        .HasForeignKey("NotificationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDoorDevice", b =>

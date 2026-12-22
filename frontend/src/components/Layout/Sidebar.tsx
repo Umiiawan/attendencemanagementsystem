@@ -24,6 +24,7 @@ const groups: Group[] = [
   ] },
   { title: 'Access control', items: [
     { to: '/devices', label: 'Devices', icon: <RadioTower size={17} />, roles: ['admin', 'guard'] },
+    { to: '/device-control', label: 'Device control', icon: <Activity size={17} />, roles: ['admin', 'guard'] },
     { to: '/doors', label: 'Doors', icon: <DoorOpen size={17} />, roles: ['admin', 'guard'] },
     { to: '/access-levels', label: 'Access levels', icon: <KeyRound size={17} />, roles: ['admin', 'hr'] },
     { to: '/time-zones', label: 'Access time zones', icon: <Clock3 size={17} />, roles: ['admin'] },
@@ -39,6 +40,7 @@ const groups: Group[] = [
     { to: '/settings', label: 'System settings', icon: <Settings size={17} />, roles: ['admin'] },
     { to: '/license', label: 'License', icon: <ShieldCheck size={17} />, roles: ['admin'] },
     { to: '/diagnostics', label: 'Diagnostics', icon: <Gauge size={17} />, roles: ['admin'] },
+    { to: '/network-discovery', label: 'Network discovery', icon: <RadioTower size={17} />, roles: ['admin'] },
     { to: '/setup', label: 'First-run setup', icon: <Rocket size={17} />, roles: ['admin'] }
   ] }
 ];

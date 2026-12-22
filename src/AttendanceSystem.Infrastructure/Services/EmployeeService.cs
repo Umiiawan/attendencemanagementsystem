@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using System.Text.Json;
+using IEmployeePhotoStorage = AttendanceSystem.Application.Abstractions.IEmployeePhotoStorage;
 
 namespace AttendanceSystem.Infrastructure.Services;
 
@@ -21,6 +22,7 @@ public sealed class EmployeeService : IEmployeeService
     private readonly ISystemSettingsService _settings;
     private readonly DeviceCredentialResolver _credentials;
     private readonly ILogger<EmployeeService> _logger;
+    private readonly IEmployeePhotoStorage _photoStorage;
 
     public EmployeeService(
         AppDbContext dbContext,
@@ -28,7 +30,8 @@ public sealed class EmployeeService : IEmployeeService
         IDeviceDriverFactory driverFactory,
         ISystemSettingsService settings,
         DeviceCredentialResolver credentials,
-        ILogger<EmployeeService> logger)
+        ILogger<EmployeeService> logger,
+        IEmployeePhotoStorage photoStorage)
     {
         _dbContext = dbContext;
         _auditService = auditService;
@@ -36,6 +39,7 @@ public sealed class EmployeeService : IEmployeeService
         _settings = settings;
         _credentials = credentials;
         _logger = logger;
+        _photoStorage = photoStorage;
     }
 
     public async Task<PagedResult<EmployeeDto>> ListAsync(
@@ -680,7 +684,8 @@ public sealed class EmployeeService : IEmployeeService
 
     private static IQueryable<EmployeeRow> RowQuery(IQueryable<AppEmployee> query)
         => query.Select(employee => new EmployeeRow(employee.Id, employee.EmpCode, employee.FullName, employee.DepartmentId,
-            employee.ShiftId, employee.AccessLevelId, employee.PunchPolicyId, employee.Status, employee.JoinedAt));
+            employee.ShiftId, employee.AccessLevelId, employee.PunchPolicyId, employee.Status, employee.JoinedAt,
+            employee.PhotoStorageKey, employee.PhotoContentType, employee.PhotoSizeBytes));
 
     private async Task<List<EmployeeDto>> ToDtosAsync(List<EmployeeRow> rows, CancellationToken cancellationToken)
     {
@@ -695,11 +700,16 @@ public sealed class EmployeeService : IEmployeeService
         string? Name(Dictionary<Guid, string> map, Guid? id) => id is Guid key && map.TryGetValue(key, out var value) ? value : null;
         return rows.Select(row => new EmployeeDto(row.Id, row.EmpCode, row.FullName, row.DepartmentId, Name(departments, row.DepartmentId),
             row.ShiftId, Name(shifts, row.ShiftId), row.AccessLevelId, Name(levels, row.AccessLevelId),
-            row.PunchPolicyId, Name(policies, row.PunchPolicyId), row.Status, row.JoinedAt)).ToList();
+            row.PunchPolicyId, Name(policies, row.PunchPolicyId), row.Status, row.JoinedAt,
+            HasPhoto: !string.IsNullOrWhiteSpace(row.PhotoStorageKey),
+            PhotoUrl: !string.IsNullOrWhiteSpace(row.PhotoStorageKey) ? $"/api/v1/employees/{row.Id}/photo/{row.PhotoStorageKey}" : null,
+            PhotoUpdatedAt: row.PhotoSizeBytes.HasValue ? DateTime.UtcNow : null,
+            PhotoContentType: row.PhotoContentType)).ToList();
     }
 
     private sealed record EmployeeRow(Guid Id, string EmpCode, string FullName, Guid? DepartmentId, Guid? ShiftId,
-        Guid? AccessLevelId, Guid? PunchPolicyId, string Status, DateOnly? JoinedAt);
+        Guid? AccessLevelId, Guid? PunchPolicyId, string Status, DateOnly? JoinedAt,
+        string? PhotoStorageKey, string? PhotoContentType, long? PhotoSizeBytes);
 
     private static bool IsUniqueViolation(DbUpdateException exception)
         => exception.GetBaseException() is PostgresException
@@ -711,4 +721,117 @@ public sealed class EmployeeService : IEmployeeService
         => value.Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("%", "\\%", StringComparison.Ordinal)
             .Replace("_", "\\_", StringComparison.Ordinal);
+
+    // Photo management methods
+    public async Task<Result<EmployeePhotoDto>> UploadPhotoAsync(Guid id, Stream stream, string contentType, CancellationToken cancellationToken)
+    {
+        var employee = await _dbContext.Employees.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+        if (employee is null)
+            return Result<EmployeePhotoDto>.Fail("Employee was not found.", "NOT_FOUND");
+
+        // Delete existing photo if any
+        if (!string.IsNullOrWhiteSpace(employee.PhotoStorageKey))
+        {
+            try
+            {
+                await _photoStorage.DeleteAsync(employee.Id, employee.PhotoStorageKey, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to delete existing photo for employee {EmployeeId}", id);
+            }
+        }
+
+        try
+        {
+            var storageKey = await _photoStorage.StoreAsync(employee.Id, stream, contentType, cancellationToken);
+
+            employee.PhotoStorageKey = storageKey;
+            employee.PhotoContentType = contentType;
+            employee.PhotoSizeBytes = stream.Length;
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await _auditService.LogAsync("employee.photo.upload", "Employee", employee.Id,
+                new { storageKey, contentType, stream.Length }, cancellationToken);
+
+            var photoUrl = _photoStorage.GetPublicUrl(employee.Id, employee.PhotoStorageKey);
+            var photoDto = new EmployeePhotoDto(
+                true, photoUrl, DateTime.UtcNow, stream.Length, contentType);
+
+            return Result<EmployeePhotoDto>.Ok(photoDto);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to upload photo for employee {EmployeeId}", id);
+            return Result<EmployeePhotoDto>.Fail($"Failed to upload photo: {ex.Message}", "UPLOAD_FAILED");
+        }
+    }
+
+    public async Task<Result<Stream>> GetPhotoAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var employee = await _dbContext.Employees.AsNoTracking().SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+        if (employee is null)
+            return Result<Stream>.Fail("Employee was not found.", "NOT_FOUND");
+
+        if (string.IsNullOrWhiteSpace(employee.PhotoStorageKey))
+            return Result<Stream>.Fail("Employee has no photo.", "NOT_FOUND");
+
+        try
+        {
+            var stream = await _photoStorage.GetAsync(employee.Id, employee.PhotoStorageKey!, cancellationToken);
+            if (stream is null)
+                return Result<Stream>.Fail("Photo file not found.", "NOT_FOUND");
+
+            return Result<Stream>.Ok(stream);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to retrieve photo for employee {EmployeeId}", id);
+            return Result<Stream>.Fail($"Failed to retrieve photo: {ex.Message}", "RETRIEVAL_FAILED");
+        }
+    }
+
+    public async Task<Result> DeletePhotoAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var employee = await _dbContext.Employees.SingleOrDefaultAsync(e => e.Id == id, cancellationToken);
+        if (employee is null)
+            return Result.Fail("Employee was not found.", "NOT_FOUND");
+
+        if (string.IsNullOrWhiteSpace(employee.PhotoStorageKey))
+            return Result.Fail("Employee has no photo.", "NOT_FOUND");
+
+        try
+        {
+            var deleted = await _photoStorage.DeleteAsync(employee.Id, employee.PhotoStorageKey!, cancellationToken);
+            if (!deleted)
+                return Result.Fail("Photo file not found.", "NOT_FOUND");
+
+            employee.PhotoStorageKey = null;
+            employee.PhotoContentType = null;
+            employee.PhotoSizeBytes = null;
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await _auditService.LogAsync("employee.photo.delete", "Employee", employee.Id,
+                new { previousStorageKey = employee.PhotoStorageKey }, cancellationToken);
+
+            return Result.Ok();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to delete photo for employee {EmployeeId}", id);
+            return Result.Fail($"Failed to delete photo: {ex.Message}", "DELETE_FAILED");
+        }
+    }
+
+    public async Task<Result<EmployeeDto>> RemovePhotoAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var deleteResult = await DeletePhotoAsync(id, cancellationToken);
+        if (!deleteResult.IsSuccess)
+            return Result<EmployeeDto>.Fail(deleteResult.Error!, deleteResult.ErrorCode);
+
+        var updated = await GetAsync(id, cancellationToken);
+        return updated is null
+            ? Result<EmployeeDto>.Fail("Updated employee could not be loaded.", "LOAD_FAILED")
+            : Result<EmployeeDto>.Ok(updated);
+    }
 }

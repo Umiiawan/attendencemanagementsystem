@@ -1,5 +1,10 @@
 # Release acceptance matrix
 
+> **H08.1 update (22 December 2026):** the installer candidate is now prepared against PostgreSQL **16.16** and
+> installer version **1.2.0**. Historical Sprint G/E rows below refer to the prior 16.10/1.1.0 payload and must not be
+> used as current evidence. Windows execution remains BLOCKED until H08.2 acceptance.
+
+
 Status: PASS = implemented and verified by an executed check; FAIL = implemented incompletely or verification
 failed; BLOCKED = cannot be executed in this environment; NOT IMPLEMENTED = no code exists.
 

@@ -15,6 +15,7 @@ included in the corresponding NuGet/npm packages and are available from the upst
 | AspNetCore.HealthChecks.NpgSql | Apache-2.0 | https://github.com/Xabaril/AspNetCore.Diagnostics.HealthChecks |
 | System.CommandLine | MIT | https://github.com/dotnet/command-line-api |
 | Microsoft.AspNetCore.Authentication.JwtBearer | MIT | https://github.com/dotnet/aspnetcore |
+| SkiaSharp / SkiaSharp.NativeAssets.Win32 / SkiaSharp.NativeAssets.macOS | MIT | https://github.com/mono/SkiaSharp |
 
 ## Frontend
 
@@ -36,6 +37,7 @@ included in the corresponding NuGet/npm packages and are available from the upst
 |---|---|---|
 | xUnit.net | Apache-2.0 | https://xunit.net |
 | Testcontainers for .NET | MIT | https://dotnet.testcontainers.org |
+| SSH.NET (transitive test dependency, pinned above the vulnerable 2023.0.0 version) | MIT | https://github.com/sshnet/SSH.NET |
 | Playwright | Apache-2.0 | https://playwright.dev |
 | Google Chrome (test PDF printing only) | Chrome proprietary license | https://www.google.com/chrome |
 

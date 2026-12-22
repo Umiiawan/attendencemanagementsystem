@@ -1,6 +1,6 @@
 # Windows installer source
 
-The Inno Setup script builds the **offline customer installer 1.1.0** for Windows x64. The executable can only be compiled
+The Inno Setup script builds the **offline customer installer 1.2.0** for Windows x64. The executable can only be compiled
 on Windows with Inno Setup 6. This repository contains the complete source, the offline PostgreSQL/VC++ payloads and
 a GitHub Actions workflow; the executable was not compiled in the macOS build environment.
 
@@ -41,12 +41,14 @@ powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 The build publishes API/Worker/Setup self-contained for `win-x64`, builds the frontend, copies it into the API web
 root, validates the owner hash, writes `publish\api\appsettings.Production.json` with the optional legacy public key
 and branding, stages the owner verifier under `publish\secrets` with SYSTEM/Administrators ACLs, rejects vendor
-tools/private keys/`.lic` files and compiles the installer.
+tools/private keys/`.lic` files and compiles the installer. It verifies required native files (`libSkiaSharp.dll`,
+PostgreSQL `pg_dump.exe`/`pg_restore.exe`), writes `release\customer\build-manifest.json`, and produces
+`release\customer\SHA256SUMS.txt`.
 
 ## What the installer does
 
 - Installs the self-contained API, Worker, Setup, frontend, docs and PDFs.
-- Extracts the bundled PostgreSQL 16.10 x64 payload, runs `initdb`, configures localhost-only access, registers and
+- Extracts the bundled PostgreSQL 16.16 x64 payload, runs `initdb`, configures localhost-only access, registers and
   starts the `AttendanceSystemPostgres` service.
 - Creates the `attendance_app` role and `attendance` database with generated credentials.
 - Generates the JWT key, device-credential key and PostgreSQL superuser password; stores them only in protected files
@@ -54,9 +56,11 @@ tools/private keys/`.lic` files and compiles the installer.
 - Applies all migrations and default master data.
 - Registers `AttendanceSystemApi` and `AttendanceSystemWorker` as automatic Windows services with restart actions and
   a dependency on PostgreSQL.
-- Adds a Domain/Private firewall rule when the task is selected, chooses a free API port if 5000 is occupied, and
-  opens `http://localhost:<port>/onboarding`.
-- Preserves the database, subscription, configuration, secrets, logs and backups during repair/upgrade.
+- Chooses a free API port if 5000 is occupied, opens `http://localhost:<port>/onboarding`, and binds the API to
+  `127.0.0.1` by default. The Domain/Private LAN firewall rule and all-interface binding are enabled only when the
+  explicit LAN task is selected.
+- Creates a verified pre-upgrade database backup and manifest before migrations; preserves the database, subscription,
+  configuration, secrets, images, logs and backups during repair/upgrade.
 - Preserves `C:\ProgramData\AttendanceSystem` by default during uninstall.
 
 The owner credential verifier is installed under `C:\ProgramData\AttendanceSystem\secrets`. No plaintext credential,
@@ -66,7 +70,7 @@ development account, test license or private signing key is shipped.
 
 | Payload | Path | SHA-256 |
 |---|---|---|
-| PostgreSQL 16.10 x64 (trimmed official binaries) | `installer/postgres/postgresql-16.10-1-windows-x64-minimal.zip` (41 MB) | `fd1a539d8161379fa3b338e09be50f20eb8ee6e12f6827d3916d97bcb6e28643` |
+| PostgreSQL 16.16 x64 (trimmed official binaries) | `installer/postgres/postgresql-16.16-1-windows-x64-minimal.zip` (44 MB) | `d0d2a5f8eb5f001936cdb70a961da03664c53576656bb4b40ef831765bd900a7` |
 | Microsoft VC++ 2015-2022 x64 runtime | `installer/postgres/VC_redist.x64.exe` (24 MB) | `cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b` |
 
 The PostgreSQL payload contains only `pgsql/bin`, `pgsql/lib` and `pgsql/share`; pgAdmin, StackBuilder, headers and

@@ -72,7 +72,7 @@ jobs:
 
               Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-              $zip = (Resolve-Path 'installer/postgres/postgresql-16.10-1-windows-x64-minimal.zip').Path
+              $zip = (Resolve-Path 'installer/postgres/postgresql-16.16-1-windows-x64-minimal.zip').Path
 
               [System.IO.Compression.ZipFile]::ExtractToDirectory(
                   [string]$zip,

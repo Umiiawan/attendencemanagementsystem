@@ -46,7 +46,7 @@ phase 4 physical testing.**
 | Capability | Status |
 |---|---|
 | Connection test / device info | Impl, Test (simulated TCP; name, serial, platform, MAC, firmware where returned) |
-| Attendance pull | Impl, Test (buffered command 1503/1504; record sizes 16/40; 16-byte records use numeric user ID) |
+| Attendance pull | Impl, Test (buffered command 1503/1504; record sizes 16/40 only; other sizes are rejected as `IncompatibleFirmware`; 16-byte records use numeric user ID; 40-byte layout matches pyzk 0.9 `<H24sB4sB8s>`) |
 | Communication key | Impl, Test (numeric key, CMD_AUTH handshake) |
 | Employee/card synchronization | Unsup (explicit `UnsupportedOperation`; no command sent) |
 | Door control/status, enrollment | Unsup (explicit; no command sent) |

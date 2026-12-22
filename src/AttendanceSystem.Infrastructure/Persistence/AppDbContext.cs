@@ -29,6 +29,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<AppSubscriptionEvent> SubscriptionEvents => Set<AppSubscriptionEvent>();
     public DbSet<AppRenewalRequest> RenewalRequests => Set<AppRenewalRequest>();
     public DbSet<AppOutboxEvent> OutboxEvents => Set<AppOutboxEvent>();
+    public DbSet<AppDeviceNotification> DeviceNotifications => Set<AppDeviceNotification>();
+    public DbSet<AppDeviceNotificationRead> DeviceNotificationReads => Set<AppDeviceNotificationRead>();
+    public DbSet<AppDiscoverySetting> DiscoverySettings => Set<AppDiscoverySetting>();
+    public DbSet<AppImagePrivacySetting> ImagePrivacySettings => Set<AppImagePrivacySetting>();
+    public DbSet<AppAttendanceSnapshot> AttendanceSnapshots => Set<AppAttendanceSnapshot>();
     public DbSet<AppInstallationState> InstallationStates => Set<AppInstallationState>();
     public DbSet<AppSetting> Settings => Set<AppSetting>();
     public DbSet<AppUnmatchedDeviceEvent> UnmatchedDeviceEvents => Set<AppUnmatchedDeviceEvent>();
@@ -168,6 +173,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         employee.Property(x => x.Status).HasColumnName("status").HasMaxLength(20).HasDefaultValue("active");
         employee.Property(x => x.JoinedAt).HasColumnName("joined_at").HasColumnType("date");
         employee.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone").HasDefaultValueSql("now()");
+        employee.Property(x => x.PhotoStorageKey).HasColumnName("photo_storage_key").HasMaxLength(300);
+        employee.Property(x => x.PhotoContentType).HasColumnName("photo_content_type").HasMaxLength(100);
+        employee.Property(x => x.PhotoSizeBytes).HasColumnName("photo_size_bytes");
         employee.HasOne(x => x.Department).WithMany().HasForeignKey(x => x.DepartmentId).OnDelete(DeleteBehavior.Restrict);
         employee.HasOne(x => x.Shift).WithMany().HasForeignKey(x => x.ShiftId).OnDelete(DeleteBehavior.Restrict);
         employee.HasOne(x => x.AccessLevel).WithMany().HasForeignKey(x => x.AccessLevelId).OnDelete(DeleteBehavior.Restrict);
@@ -350,5 +358,74 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         unmatched.HasIndex(x => x.ResolvedAt).HasDatabaseName("idx_unmatched_pending");
         unmatched.HasOne<AppDevice>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
         unmatched.HasOne<AppEmployee>().WithMany().HasForeignKey(x => x.ResolvedEmployeeId).OnDelete(DeleteBehavior.SetNull);
+
+        var notification = modelBuilder.Entity<AppDeviceNotification>();
+        notification.ToTable("device_notifications");
+        notification.HasKey(x => x.Id);
+        notification.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        notification.Property(x => x.DeviceId).HasColumnName("device_id");
+        notification.Property(x => x.DeviceName).HasColumnName("device_name").HasMaxLength(100);
+        notification.Property(x => x.Category).HasColumnName("category").HasMaxLength(60).IsRequired();
+        notification.Property(x => x.Severity).HasColumnName("severity").HasMaxLength(20).IsRequired();
+        notification.Property(x => x.Title).HasColumnName("title").HasMaxLength(200).IsRequired();
+        notification.Property(x => x.Message).HasColumnName("message").HasMaxLength(1000).IsRequired();
+        notification.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone");
+        notification.Property(x => x.EventId).HasColumnName("event_id");
+        notification.Property(x => x.ResolvedAt).HasColumnName("resolved_at").HasColumnType("timestamp with time zone");
+        notification.Property(x => x.DedupKey).HasColumnName("dedup_key").HasMaxLength(200);
+        notification.HasIndex(x => x.CreatedAt).HasDatabaseName("idx_device_notifications_created");
+        notification.HasIndex(x => new { x.DeviceId, x.Category, x.CreatedAt }).HasDatabaseName("idx_device_notifications_device_category");
+        notification.HasIndex(x => x.DedupKey).HasDatabaseName("idx_device_notifications_dedup");
+        notification.HasOne<AppDevice>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.SetNull);
+
+        var notificationRead = modelBuilder.Entity<AppDeviceNotificationRead>();
+        notificationRead.ToTable("device_notification_reads");
+        notificationRead.HasKey(x => new { x.NotificationId, x.UserId });
+        notificationRead.Property(x => x.NotificationId).HasColumnName("notification_id");
+        notificationRead.Property(x => x.UserId).HasColumnName("user_id");
+        notificationRead.Property(x => x.ReadAt).HasColumnName("read_at").HasColumnType("timestamp with time zone");
+        notificationRead.HasIndex(x => x.UserId).HasDatabaseName("idx_device_notification_reads_user");
+        notificationRead.HasOne<AppDeviceNotification>().WithMany().HasForeignKey(x => x.NotificationId).OnDelete(DeleteBehavior.Cascade);
+        notificationRead.HasOne<AppUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
+
+        var discoverySetting = modelBuilder.Entity<AppDiscoverySetting>();
+        discoverySetting.ToTable("app_discovery_settings");
+        discoverySetting.HasKey(x => x.Id);
+        discoverySetting.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        discoverySetting.Property(x => x.AutoDiscoveryEnabled).HasColumnName("auto_discovery_enabled");
+        discoverySetting.Property(x => x.ScanOnStartup).HasColumnName("scan_on_startup");
+        discoverySetting.Property(x => x.ScanOnNetworkChanges).HasColumnName("scan_on_network_changes");
+        discoverySetting.Property(x => x.PeriodicDiscoveryEnabled).HasColumnName("periodic_discovery_enabled");
+        discoverySetting.Property(x => x.PeriodicIntervalSeconds).HasColumnName("periodic_interval_seconds");
+        discoverySetting.Property(x => x.AuthorizedInterfaceIds).HasColumnName("authorized_interface_ids").HasColumnType("text");
+        discoverySetting.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone");
+        discoverySetting.Property(x => x.LastCompletedScanAt).HasColumnName("last_completed_scan_at").HasColumnType("timestamp with time zone");
+        discoverySetting.Property(x => x.LastScanState).HasColumnName("last_scan_state").HasMaxLength(30);
+        discoverySetting.Property(x => x.LastScanResultCount).HasColumnName("last_scan_result_count");
+
+        var imagePrivacy = modelBuilder.Entity<AppImagePrivacySetting>();
+        imagePrivacy.ToTable("app_image_privacy_settings");
+        imagePrivacy.HasKey(x => x.Id);
+        imagePrivacy.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        imagePrivacy.Property(x => x.SnapshotCollectionEnabled).HasColumnName("snapshot_collection_enabled");
+        imagePrivacy.Property(x => x.SnapshotRetentionDays).HasColumnName("snapshot_retention_days");
+        imagePrivacy.Property(x => x.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamp with time zone");
+
+        var snapshot = modelBuilder.Entity<AppAttendanceSnapshot>();
+        snapshot.ToTable("attendance_snapshots");
+        snapshot.HasKey(x => x.Id);
+        snapshot.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        snapshot.Property(x => x.AttendanceLogId).HasColumnName("attendance_log_id");
+        snapshot.Property(x => x.EmployeeId).HasColumnName("employee_id");
+        snapshot.Property(x => x.DeviceId).HasColumnName("device_id");
+        snapshot.Property(x => x.StorageKey).HasColumnName("storage_key").HasMaxLength(300).IsRequired();
+        snapshot.Property(x => x.ContentType).HasColumnName("content_type").HasMaxLength(100).IsRequired();
+        snapshot.Property(x => x.CapturedAt).HasColumnName("captured_at").HasColumnType("timestamp with time zone");
+        snapshot.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone");
+        snapshot.HasIndex(x => x.CapturedAt).HasDatabaseName("idx_attendance_snapshots_captured");
+        snapshot.HasIndex(x => x.AttendanceLogId).IsUnique().HasDatabaseName("idx_attendance_snapshots_event");
+        snapshot.HasOne<AppAttendanceLog>().WithMany().HasForeignKey(x => x.AttendanceLogId).OnDelete(DeleteBehavior.Cascade);
+        snapshot.HasOne<AppEmployee>().WithMany().HasForeignKey(x => x.EmployeeId).OnDelete(DeleteBehavior.SetNull);
+        snapshot.HasOne<AppDevice>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.SetNull);
     }
 }

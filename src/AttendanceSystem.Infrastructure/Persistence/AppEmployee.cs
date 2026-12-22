@@ -12,6 +12,9 @@ public sealed class AppEmployee
     public string Status { get; set; } = "active";
     public DateOnly? JoinedAt { get; set; }
     public DateTime CreatedAt { get; set; }
+    public string? PhotoStorageKey { get; set; }
+    public string? PhotoContentType { get; set; }
+    public long? PhotoSizeBytes { get; set; }
     public AppDepartment? Department { get; set; }
     public AppShift? Shift { get; set; }
     public AppAccessLevel? AccessLevel { get; set; }

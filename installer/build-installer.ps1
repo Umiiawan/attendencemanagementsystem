@@ -1,25 +1,32 @@
 # Builds the offline Windows x64 installer. Run on a Windows 11/x64 build machine as Administrator.
 # Produces release\customer\AttendanceSystem-Setup-x64.exe plus SHA256SUMS.txt.
 # Required offline payloads:
-#   installer\postgres\postgresql-16.10-1-windows-x64-minimal.zip
+#   installer\postgres\postgresql-16.16-1-windows-x64-minimal.zip
 #   installer\postgres\VC_redist.x64.exe
 # Required owner verifier:
 #   OWNER_CREDENTIAL_HASH_PATH points to the BCrypt hash created by the software owner.
 $ErrorActionPreference = 'Stop'
-$script:InstallerVersion = '1.1.0'
+$script:InstallerVersion = '1.2.0'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Push-Location $root
 try {
   if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
     throw 'Inno Setup 6 is required (https://jrsoftware.org/isdl.php). Install it on the build machine only.'
   }
-  $pgZip = Join-Path $root 'installer\postgres\postgresql-16.10-1-windows-x64-minimal.zip'
+  $pgZip = Join-Path $root 'installer\postgres\postgresql-16.16-1-windows-x64-minimal.zip'
   $vcRedist = Join-Path $root 'installer\postgres\VC_redist.x64.exe'
   if (-not (Test-Path $pgZip)) { throw "Bundled PostgreSQL payload not found: $pgZip" }
   if (-not (Test-Path $vcRedist)) { throw "Bundled VC++ runtime not found: $vcRedist" }
   foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1')) {
     if (-not (Test-Path $script)) { throw "Installer helper script is missing: $script" }
   }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $pgArchive = [System.IO.Compression.ZipFile]::OpenRead($pgZip)
+  try {
+    foreach ($entryName in @('pgsql/bin/initdb.exe','pgsql/bin/pg_ctl.exe','pgsql/bin/pg_dump.exe','pgsql/bin/pg_restore.exe','pgsql/share/timezone/UTC')) {
+      if ($null -eq $pgArchive.GetEntry($entryName)) { throw "PostgreSQL payload is missing required entry: $entryName" }
+    }
+  } finally { $pgArchive.Dispose() }
   Remove-Item 'release\customer\AttendanceSystem-Setup-x64.exe' -Force -ErrorAction SilentlyContinue
 
   Write-Host 'Publishing API, Worker and Setup (self-contained win-x64)...'
@@ -105,6 +112,15 @@ try {
   if (Test-Path 'publish/vendor') { throw 'Refusing to build: vendor tooling must never be published into the customer installer.' }
   if (Test-Path 'publish/api/wwwroot/owner-credential.hash') { throw 'Refusing to build: the activation hash must never be inside the web root.' }
   if (Test-Path 'publish/api/secrets') { throw 'Refusing to build: activation material must not be published into the API folder.' }
+  foreach ($requiredFile in @('publish/api/AttendanceSystem.Api.exe','publish/worker/AttendanceSystem.Worker.exe','publish/setup/AttendanceSystem.Setup.exe','publish/api/wwwroot/index.html')) {
+    if (-not (Test-Path $requiredFile)) { throw "Required published file is missing: $requiredFile" }
+  }
+  $skiaNative = @(Get-ChildItem -Path 'publish' -Recurse -File -Filter 'libSkiaSharp.dll' -ErrorAction SilentlyContinue)
+  if ($skiaNative.Count -eq 0) { throw 'Refusing to build: the SkiaSharp Windows native library (libSkiaSharp.dll) is missing from the publish output.' }
+  $devSettings = @(Get-ChildItem -Path 'publish' -Recurse -File -Filter 'appsettings.Development.json' -ErrorAction SilentlyContinue)
+  if ($devSettings.Count -gt 0) { throw "Refusing to build: development configuration was published: $($devSettings.FullName -join ', ')" }
+  $mutableFolders = @(Get-ChildItem -Path 'publish' -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('employee_photos','attendance_snapshots','backups','logs') })
+  if ($mutableFolders.Count -gt 0) { throw "Refusing to build: mutable data directories were published under Program Files: $($mutableFolders.FullName -join ', ')" }
 
   Write-Host 'Compiling installer...'
   $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
@@ -115,8 +131,54 @@ try {
   $artifact = Join-Path $root 'release\customer\AttendanceSystem-Setup-x64.exe'
   if (-not (Test-Path $artifact)) { throw 'Installer artifact was not produced.' }
   $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($artifact).FileVersion
-  if (([string]$version).Trim() -ne '1.1.0.0') { throw "Installer version is '$version'; expected 1.1.0.0. Refusing to release an unidentifiable build." }
-  Get-FileHash $artifact -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $($_.Path)" } | Set-Content 'release\customer\SHA256SUMS.txt'
+  if (([string]$version).Trim() -ne '1.2.0.0') { throw "Installer version is '$version'; expected 1.2.0.0. Refusing to release an unidentifiable build." }
+  $artifactHash = (Get-FileHash $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+  $artifactLength = (Get-Item $artifact).Length
+  $pgHash = (Get-FileHash $pgZip -Algorithm SHA256).Hash.ToLowerInvariant()
+  $vcHash = (Get-FileHash $vcRedist -Algorithm SHA256).Hash.ToLowerInvariant()
+  $sourceCommit = try { (git rev-parse HEAD).Trim() } catch { '' }
+  $sourceBranch = try { (git branch --show-current).Trim() } catch { '' }
+  $dotnetVersion = try { (dotnet --version).Trim() } catch { '' }
+  $nodeVersion = try { (node --version).Trim() } catch { '' }
+  $runtimeConfig = Get-Content 'publish\api\AttendanceSystem.Api.runtimeconfig.json' -Raw | ConvertFrom-Json
+  $bundledRuntimeVersion = [string]$runtimeConfig.runtimeOptions.includedFrameworks[0].version
+  $apiVersion = [string](Get-Item 'publish\api\AttendanceSystem.Api.exe').VersionInfo.FileVersion
+  $workerVersion = [string](Get-Item 'publish\worker\AttendanceSystem.Worker.exe').VersionInfo.FileVersion
+  $setupVersion = [string](Get-Item 'publish\setup\AttendanceSystem.Setup.exe').VersionInfo.FileVersion
+  $manifest = [ordered]@{
+    schemaVersion = 1
+    product = 'Attendance System'
+    installerVersion = '1.2.0'
+    builtAtUtc = (Get-Date).ToUniversalTime().ToString('o')
+    source = [ordered]@{ branch = $sourceBranch; commit = $sourceCommit }
+    target = 'win-x64'
+    installerTechnology = 'Inno Setup 6'
+    codeSigning = 'not configured; artifact is unsigned unless the owner signs it and recomputes SHA256SUMS.txt'
+    runtime = [ordered]@{ dotnet = 'net8.0 self-contained win-x64'; bundledRuntimeVersion = $bundledRuntimeVersion; dotnetSdk = $dotnetVersion; node = $nodeVersion; nodeRuntimeRequired = $false }
+    components = [ordered]@{
+      api = [ordered]@{ version = $apiVersion; installerBundle = '1.2.0'; path = 'Api' }
+      worker = [ordered]@{ version = $workerVersion; installerBundle = '1.2.0'; path = 'Worker' }
+      setup = [ordered]@{ version = $setupVersion; installerBundle = '1.2.0'; path = 'Setup'; customerBuild = $true }
+      frontend = [ordered]@{ path = 'Api/wwwroot'; server = 'same-origin static files' }
+    }
+    bundledDependencies = [ordered]@{
+      postgresql = [ordered]@{ version = '16.16'; file = 'installer/postgres/postgresql-16.16-1-windows-x64-minimal.zip'; sha256 = $pgHash; contains = @('pgsql/bin','pgsql/lib','pgsql/share'); backupTools = @('pg_dump.exe','pg_restore.exe') }
+      vcRuntime = [ordered]@{ file = 'installer/postgres/VC_redist.x64.exe'; sha256 = $vcHash }
+      skiaSharp = [ordered]@{ version = '2.88.8'; nativeAssets = @('SkiaSharp.NativeAssets.Win32'); nativeLibrary = 'libSkiaSharp.dll' }
+    }
+    network = [ordered]@{ defaultBind = '127.0.0.1'; lanExposure = 'explicit installer task only'; databaseBind = '127.0.0.1' }
+    installer = [ordered]@{ path = 'release/customer/AttendanceSystem-Setup-x64.exe'; bytes = $artifactLength; sha256 = $artifactHash; version = '1.2.0.0' }
+    customerPackage = 'generated by windows-installer workflow after acceptance'
+    offline = $true
+    notices = 'THIRD-PARTY-NOTICES.md'
+  }
+  $manifestPath = 'release\customer\build-manifest.json'
+  $manifest | ConvertTo-Json -Depth 10 | Set-Content $manifestPath -Encoding UTF8
+  $manifestHash = (Get-FileHash $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  @(
+    ($artifactHash + '  AttendanceSystem-Setup-x64.exe'),
+    ($manifestHash + '  build-manifest.json')
+  ) | Set-Content 'release\customer\SHA256SUMS.txt' -Encoding ASCII
   Write-Host "Installer: $artifact"
   Write-Host ("Installer size: " + (Get-Item $artifact).Length + " bytes")
 } finally { Pop-Location }

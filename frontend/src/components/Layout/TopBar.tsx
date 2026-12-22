@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { Bell, ChevronDown, LogOut, Menu, ShieldAlert, Wifi, WifiOff } from 'lucide-react';
 import { useAuthStore } from '../../lib/auth';
 import { useHealth } from '../../lib/hooks/useHealth';
 import { useLicense } from '../../features/license/hooks/useLicense';
+import { useUnreadNotificationCount } from '../../features/notifications/hooks/useNotifications';
+import { NotificationFeed } from '../../features/notifications/components/NotificationFeed';
+import { useSignalRStore } from '../../lib/signalr';
 import { Breadcrumbs } from '../ui/PageHeader';
+import { Drawer } from '../ui/Drawer';
 import { StatusBadge } from '../ui/StatusBadge';
 
 export function TopBar({ onOpenMobile }: { onOpenMobile: () => void }) {
@@ -12,14 +17,34 @@ export function TopBar({ onOpenMobile }: { onOpenMobile: () => void }) {
   const logout = useAuthStore((state) => state.logout);
   const health = useHealth();
   const license = useLicense();
+  const queryClient = useQueryClient();
+  const signalR = useSignalRStore();
+  const unread = useUnreadNotificationCount();
   const [clock, setClock] = useState(() => new Date());
   const [menuOpen, setMenuOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    void signalR.start();
+  }, [signalR]);
+
+  useEffect(() => {
+    if (signalR.isConnected) void signalR.subscribeToNotifications();
+  }, [signalR.isConnected, signalR]);
+
+  useEffect(() => {
+    const connection = signalR.connection;
+    if (!connection) return;
+    const onNotification = () => { void queryClient.invalidateQueries({ queryKey: ['notifications'] }); };
+    connection.on('DeviceNotificationCreated', onNotification);
+    return () => { connection.off('DeviceNotificationCreated', onNotification); };
+  }, [signalR.connection, queryClient]);
   useEffect(() => {
     function onClick(event: MouseEvent) { if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false); }
     document.addEventListener('mousedown', onClick);
@@ -28,6 +53,7 @@ export function TopBar({ onOpenMobile }: { onOpenMobile: () => void }) {
 
   const restricted = license.data?.isReadOnly;
   return (
+    <>
     <header className="flex h-[68px] shrink-0 items-center justify-between gap-3 border-b border-line bg-white px-4 sm:px-6">
       <div className="flex min-w-0 items-center gap-3">
         <button onClick={onOpenMobile} className="rounded-lg p-2 text-slate-600 hover:bg-mist lg:hidden" aria-label="Open navigation"><Menu size={18} /></button>
@@ -51,7 +77,10 @@ export function TopBar({ onOpenMobile }: { onOpenMobile: () => void }) {
           </Link>
         )}
         <span className="hidden font-mono text-xs text-slate-500 md:block" aria-label="Server time zone display">{clock.toLocaleDateString()} {clock.toLocaleTimeString()}</span>
-        <Link to="/alarms" className="relative rounded-lg p-2 text-slate-500 hover:bg-mist" aria-label="Security alarms"><Bell size={18} /></Link>
+        <button onClick={() => setNotificationsOpen(true)} className="relative rounded-lg p-2 text-slate-500 hover:bg-mist" aria-label={`Notifications${unread.data ? `, ${unread.data} unread` : ''}`}>
+          <Bell size={18} />
+          {(unread.data ?? 0) > 0 && <span className="absolute -right-0.5 -top-0.5 grid min-h-4 min-w-4 place-items-center rounded-full bg-rose-600 px-1 text-[10px] font-bold leading-4 text-white">{Math.min(unread.data ?? 0, 99)}</span>}
+        </button>
         <div className="relative" ref={menuRef}>
           <button onClick={() => setMenuOpen((value) => !value)} aria-haspopup="menu" aria-expanded={menuOpen}
             className="flex items-center gap-2 rounded-xl border border-line px-2 py-1.5 hover:bg-mist">
@@ -71,5 +100,9 @@ export function TopBar({ onOpenMobile }: { onOpenMobile: () => void }) {
         </div>
       </div>
     </header>
+    <Drawer open={notificationsOpen} title="Notifications" subtitle={unread.data ? `${unread.data} unread` : 'All caught up'} onClose={() => setNotificationsOpen(false)} width="max-w-xl">
+      <NotificationFeed />
+    </Drawer>
+    </>
   );
 }

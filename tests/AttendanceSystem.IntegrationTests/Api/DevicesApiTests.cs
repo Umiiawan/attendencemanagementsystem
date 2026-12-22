@@ -1,4 +1,6 @@
 using System.Net;
+using System.IO.Compression;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
@@ -7,6 +9,10 @@ using System.Text;
 using System.Text.Json;
 using AttendanceSystem.Application.Licensing;
 using AttendanceSystem.Application.Abstractions;
+using AttendanceSystem.Application.Common.Network;
+using AttendanceSystem.Application.Common.Network.Discovery;
+using AttendanceSystem.Application.DeviceDiscovery;
+using AttendanceSystem.Infrastructure.Network;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -18,8 +24,11 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using AttendanceSystem.Infrastructure.Services;
+using SkiaSharp;
 using AttendanceSystem.VendorTool;
 using AttendanceSystem.Application.DTOs.Attendance;
+using AttendanceSystem.Application.DTOs.Images;
+using AttendanceSystem.Application.DTOs.Notifications;
 using AttendanceSystem.Application.Services;
 using AttendanceSystem.Infrastructure.Persistence;
 using Testcontainers.PostgreSql;
@@ -47,6 +56,7 @@ public sealed class DevicesApiTests(PostgreSqlFixture postgres) : IClassFixture<
     private readonly Dictionary<string, string?> _originalEnvironment = new();
     private string _privateKeyPath = string.Empty;
     private string _licenseTempDirectory = string.Empty;
+    private string _imageTempDirectory = string.Empty;
 
     public async Task InitializeAsync()
     {
@@ -64,6 +74,10 @@ public sealed class DevicesApiTests(PostgreSqlFixture postgres) : IClassFixture<
             SetEnvironment("License__PublicKeyPem", rsa.ExportSubjectPublicKeyInfoPem());
         }
         SetEnvironment("Cors__AllowedOrigins__0", "http://localhost");
+        _imageTempDirectory = Path.Combine(Path.GetTempPath(), $"attendance-image-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_imageTempDirectory);
+        SetEnvironment("EmployeePhotoStorage__Path", Path.Combine(_imageTempDirectory, "employee_photos"));
+        SetEnvironment("AttendanceSnapshotStorage__Path", Path.Combine(_imageTempDirectory, "attendance_snapshots"));
         _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
@@ -399,11 +413,362 @@ public sealed class DevicesApiTests(PostgreSqlFixture postgres) : IClassFixture<
         protocol = "isapi"
     };
 
+    [Fact]
+    public async Task DiscoveryProductionComposition_ResolvesWithoutTestMocks()
+    {
+        using var scope = _factory.Services.CreateScope();
+        Assert.IsType<NetworkInterfaceMonitor>(scope.ServiceProvider.GetRequiredService<INetworkInterfaceMonitor>());
+        Assert.Contains(scope.ServiceProvider.GetRequiredService<IEnumerable<IDiscoveryProvider>>(), provider => provider is BoundedNetworkDiscovery);
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IDiscoveryCoordinator>());
+
+        var response = await _client.GetAsync("/api/v1/devices/discovery/interfaces");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var payload = await response.Content.ReadAsStringAsync();
+        Assert.StartsWith("[", payload);
+    }
+
+    [Fact]
+    public async Task Backup_IncludesDatabaseAndEmployeePhotoAssets()
+    {
+        var created = await _client.PostAsJsonAsync("/api/v1/employees", new
+        {
+            empCode = $"B-{Guid.NewGuid().ToString("N")[..8]}",
+            fullName = "Backup Photo Worker"
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAABRJREFUCJlj/M/A8J+BgYGBiQEKAB8XAgK+3Bg8AAAAAElFTkSuQmCC");
+        Assert.Equal(HttpStatusCode.Created, (await UploadEmployeePhotoAsync(employeeId, png, "image/png")).StatusCode);
+
+        var backupDirectory = Path.Combine(_imageTempDirectory, "backups");
+        Directory.CreateDirectory(backupDirectory);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var row = await db.Settings.SingleOrDefaultAsync(x => x.Key == "BackupDirectory");
+            if (row is null) db.Settings.Add(new AppSetting { Key = "BackupDirectory", Value = backupDirectory, UpdatedAt = DateTimeOffset.UtcNow });
+            else { row.Value = backupDirectory; row.UpdatedAt = DateTimeOffset.UtcNow; }
+            await db.SaveChangesAsync();
+        }
+        BackupOutcome outcome;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var backups = scope.ServiceProvider.GetRequiredService<BackupService>();
+            outcome = await backups.RunAsync(default);
+        }
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.NotNull(outcome.Path);
+        Assert.True(File.Exists(outcome.Path));
+        var assetsPath = outcome.Path + ".assets.zip";
+        Assert.True(File.Exists(assetsPath));
+        using var archive = ZipFile.OpenRead(assetsPath);
+        Assert.Contains(archive.Entries, entry => entry.FullName.StartsWith("employee_photos/", StringComparison.Ordinal));
+        var manifestEntry = archive.GetEntry("manifest.json");
+        Assert.NotNull(manifestEntry);
+        using (var manifestStream = manifestEntry!.Open())
+        using (var manifest = JsonDocument.Parse(manifestStream))
+        {
+            Assert.Equal(Path.GetFileName(outcome.Path), manifest.RootElement.GetProperty("DumpFileName").GetString());
+            Assert.Equal(new FileInfo(outcome.Path).Length, manifest.RootElement.GetProperty("DumpBytes").GetInt64());
+            await using var dumpStream = File.OpenRead(outcome.Path);
+            var expectedHash = Convert.ToHexString(await SHA256.HashDataAsync(dumpStream));
+            Assert.Equal(expectedHash, manifest.RootElement.GetProperty("DumpSha256").GetString(), ignoreCase: true);
+        }
+    }
+
+    [Fact]
+    public async Task SnapshotRetention_RemovesExpiredSnapshotsButKeepsEmployeePhotosAndAttendance()
+    {
+        var created = await _client.PostAsJsonAsync("/api/v1/employees", new
+        {
+            empCode = $"S-{Guid.NewGuid().ToString("N")[..8]}",
+            fullName = "Snapshot Retention Worker"
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAABRJREFUCJlj/M/A8J+BgYGBiQEKAB8XAgK+3Bg8AAAAAElFTkSuQmCC");
+        var upload = await UploadEmployeePhotoAsync(employeeId, png, "image/png");
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+        using var photoDocument = JsonDocument.Parse(await upload.Content.ReadAsStringAsync());
+        var photoUrl = photoDocument.RootElement.GetProperty("photoUrl").GetString()!;
+
+        var logId = Guid.NewGuid();
+        var snapshotId = Guid.NewGuid();
+        var storageKey = $"snapshots/{snapshotId}.jpg";
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.AttendanceLogs.Add(new AppAttendanceLog
+            {
+                Id = logId, EmployeeId = employeeId, PunchTime = DateTimeOffset.UtcNow,
+                VerificationType = "face", Direction = "in", IsProcessed = true,
+                EventKey = $"snapshot-test-{snapshotId:N}", CreatedAt = DateTimeOffset.UtcNow
+            });
+            db.AttendanceSnapshots.Add(new AppAttendanceSnapshot
+            {
+                Id = snapshotId, AttendanceLogId = logId, EmployeeId = employeeId,
+                StorageKey = storageKey, ContentType = "image/jpeg",
+                CapturedAt = DateTimeOffset.UtcNow.AddDays(-5), CreatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+            var privacy = scope.ServiceProvider.GetRequiredService<IImagePrivacySettingsService>();
+            await privacy.SaveAsync(new SaveImagePrivacySettingsRequest { SnapshotCollectionEnabled = false, SnapshotRetentionDays = 1 });
+            var snapshotPath = Path.Combine(_imageTempDirectory, "attendance_snapshots", "snapshots");
+            Directory.CreateDirectory(snapshotPath);
+            await File.WriteAllBytesAsync(Path.Combine(snapshotPath, $"{snapshotId}.jpg"), png);
+        }
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var cleanup = scope.ServiceProvider.GetRequiredService<IAttendanceSnapshotService>();
+            Assert.True(await cleanup.CleanupExpiredAsync() >= 1);
+        }
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            Assert.False(await db.AttendanceSnapshots.AnyAsync(x => x.Id == snapshotId));
+            Assert.True(await db.AttendanceLogs.AnyAsync(x => x.Id == logId));
+            Assert.True(await db.Employees.AnyAsync(x => x.Id == employeeId && x.PhotoStorageKey != null));
+        }
+        Assert.False(File.Exists(Path.Combine(_imageTempDirectory, "attendance_snapshots", storageKey)));
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync(photoUrl)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Notifications_PersistPerUserReadStateAndUseOutbox()
+    {
+        var userId = Guid.NewGuid();
+        var otherUserId = Guid.NewGuid();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Users.AddRange(
+                new AppUser { Id = userId, Username = $"notify-{userId:N}", PasswordHash = "x", Role = "admin", FullName = "Notify Admin", IsActive = true, CreatedAt = DateTime.UtcNow },
+                new AppUser { Id = otherUserId, Username = $"notify-{otherUserId:N}", PasswordHash = "x", Role = "admin", FullName = "Other Admin", IsActive = true, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var device = await CreateDeviceAsync($"Notification device {Guid.NewGuid():N}", "192.168.1.88");
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var service = scope.ServiceProvider.GetRequiredService<IDeviceNotificationService>();
+            var request = new DeviceNotificationCreate(NotificationCategories.DeviceDisconnected, "warning",
+                "Device disconnected", "Device is no longer reachable.", device.Id, device.Name, DedupKey: $"test-{device.Id}", DedupWindow: TimeSpan.FromMinutes(10));
+            Assert.NotNull(await service.CreateAsync(request));
+            Assert.Null(await service.CreateAsync(request));
+        }
+        using var adminClient = _factory.CreateClient();
+        adminClient.DefaultRequestHeaders.Add("X-Test-User", userId.ToString());
+        using var otherClient = _factory.CreateClient();
+        otherClient.DefaultRequestHeaders.Add("X-Test-User", otherUserId.ToString());
+
+        using var pageDocument = JsonDocument.Parse(await (await adminClient.GetAsync($"/api/v1/notifications?deviceId={device.Id}")).Content.ReadAsStringAsync());
+        Assert.Equal(1, pageDocument.RootElement.GetProperty("total").GetInt32());
+        Assert.Equal(1, pageDocument.RootElement.GetProperty("unreadCount").GetInt32());
+        var notificationId = pageDocument.RootElement.GetProperty("items")[0].GetProperty("id").GetGuid();
+        Assert.False(pageDocument.RootElement.GetProperty("items")[0].GetProperty("isRead").GetBoolean());
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var processed = false;
+            for (var attempt = 0; attempt < 40 && !processed; attempt++)
+            {
+                processed = await db.OutboxEvents.AnyAsync(x => x.EventType == "DeviceNotificationCreated" && x.Status == "processed");
+                if (!processed) await Task.Delay(250);
+            }
+            Assert.True(processed, "Notification outbox event was not dispatched by the API process.");
+        }
+
+        Assert.Equal(HttpStatusCode.NoContent, (await adminClient.PostAsync($"/api/v1/notifications/{notificationId}/read", null)).StatusCode);
+        using var adminPage = JsonDocument.Parse(await (await adminClient.GetAsync($"/api/v1/notifications?deviceId={device.Id}")).Content.ReadAsStringAsync());
+        Assert.Equal(0, adminPage.RootElement.GetProperty("unreadCount").GetInt32());
+        using var otherPage = JsonDocument.Parse(await (await otherClient.GetAsync($"/api/v1/notifications?deviceId={device.Id}")).Content.ReadAsStringAsync());
+        Assert.Equal(1, otherPage.RootElement.GetProperty("unreadCount").GetInt32());
+
+        using var otherCount = JsonDocument.Parse(await (await otherClient.GetAsync("/api/v1/notifications/unread-count")).Content.ReadAsStringAsync());
+        var beforeAll = otherCount.RootElement.GetProperty("count").GetInt32();
+        using var markAllDocument = JsonDocument.Parse(await (await otherClient.PostAsync($"/api/v1/notifications/read-all?deviceId={device.Id}", null)).Content.ReadAsStringAsync());
+        Assert.True(markAllDocument.RootElement.GetProperty("marked").GetInt32() >= 1);
+        using var otherCountAfter = JsonDocument.Parse(await (await otherClient.GetAsync("/api/v1/notifications/unread-count")).Content.ReadAsStringAsync());
+        Assert.True(otherCountAfter.RootElement.GetProperty("count").GetInt32() < beforeAll);
+    }
+
+    [Fact]
+    public async Task Notifications_RequireAuthentication()
+    {
+        using var anonymousFactory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.UseEnvironment("Testing"));
+        using var anonymous = anonymousFactory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/v1/notifications")).StatusCode);
+    }
+
+    [Fact]
+    public async Task EmployeePhoto_EnforcesRoleAuthorization()
+    {
+        var created = await _client.PostAsJsonAsync("/api/v1/employees", new
+        {
+            empCode = $"R-{Guid.NewGuid().ToString("N")[..8]}",
+            fullName = "Role Photo Worker"
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAABRJREFUCJlj/M/A8J+BgYGBiQEKAB8XAgK+3Bg8AAAAAElFTkSuQmCC");
+        var upload = await UploadEmployeePhotoAsync(employeeId, png, "image/png");
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+        using var photoDocument = JsonDocument.Parse(await upload.Content.ReadAsStringAsync());
+        var photoUrl = photoDocument.RootElement.GetProperty("photoUrl").GetString()!;
+
+        using var guard = _factory.CreateClient();
+        guard.DefaultRequestHeaders.Add("X-Test-Role", "guard");
+        Assert.Equal(HttpStatusCode.OK, (await guard.GetAsync(photoUrl)).StatusCode);
+        using var guardForm = PhotoForm(png, "image/png");
+        var guardUpload = await guard.PostAsync($"/api/v1/employees/{employeeId}/photo", guardForm);
+        Assert.Equal(HttpStatusCode.Forbidden, guardUpload.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await guard.DeleteAsync($"/api/v1/employees/{employeeId}/photo")).StatusCode);
+
+        using var hr = _factory.CreateClient();
+        hr.DefaultRequestHeaders.Add("X-Test-Role", "hr");
+        using var hrForm = PhotoForm(png, "image/png");
+        var hrUpload = await hr.PostAsync($"/api/v1/employees/{employeeId}/photo", hrForm);
+        Assert.Equal(HttpStatusCode.Created, hrUpload.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await hr.DeleteAsync($"/api/v1/employees/{employeeId}/photo")).StatusCode);
+    }
+
+    [Fact]
+    public async Task EmployeePhoto_AcceptsDecodedJpegPngAndWebp()
+    {
+        var created = await _client.PostAsJsonAsync("/api/v1/employees", new
+        {
+            empCode = $"F-{Guid.NewGuid().ToString("N")[..8]}",
+            fullName = "Format Photo Worker"
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
+        byte[] Encode(SKEncodedImageFormat format)
+        {
+            using var bitmap = new SKBitmap(4, 4);
+            bitmap.Erase(SKColors.Teal);
+            using var image = SKImage.FromBitmap(bitmap);
+            using var data = image.Encode(format, 90);
+            Assert.NotNull(data);
+            return data.ToArray();
+        }
+        foreach (var (format, contentType) in new[]
+        {
+            (SKEncodedImageFormat.Png, "image/png"),
+            (SKEncodedImageFormat.Jpeg, "image/jpeg"),
+            (SKEncodedImageFormat.Webp, "image/webp")
+        })
+        {
+            var response = await UploadEmployeePhotoAsync(employeeId, Encode(format), contentType);
+            Assert.True(response.IsSuccessStatusCode, $"Upload failed for {contentType}: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
+        }
+    }
+
+    [Fact]
+    public async Task EmployeePhoto_RejectsMalformedAndOversizedImages()
+    {
+        var created = await _client.PostAsJsonAsync("/api/v1/employees", new
+        {
+            empCode = $"X-{Guid.NewGuid().ToString("N")[..8]}",
+            fullName = "Malformed Photo Worker"
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
+
+        var malformed = await UploadEmployeePhotoAsync(employeeId, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, "image/png");
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        var oversized = await UploadEmployeePhotoAsync(employeeId, new byte[5 * 1024 * 1024 + 1], "image/png");
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversized.StatusCode);
+    }
+
+    [Fact]
+    public async Task EmployeePhoto_UploadRetrieveReplaceAndRemove()
+    {
+        var created = await _client.PostAsJsonAsync("/api/v1/employees", new
+        {
+            empCode = $"P-{Guid.NewGuid().ToString("N")[..8]}",
+            fullName = "Photo Worker"
+        });
+        // Create exactly one employee and keep its identifier.
+        if (created.StatusCode != HttpStatusCode.Created)
+        {
+            var body = await created.Content.ReadAsStringAsync();
+            Assert.Fail($"Employee creation failed: {(int)created.StatusCode} {body}");
+        }
+        using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAABRJREFUCJlj/M/A8J+BgYGBiQEKAB8XAgK+3Bg8AAAAAElFTkSuQmCC");
+
+        var upload = await UploadEmployeePhotoAsync(employeeId, png, "image/png");
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+        using var photoDocument = JsonDocument.Parse(await upload.Content.ReadAsStringAsync());
+        var photoUrl = photoDocument.RootElement.GetProperty("photoUrl").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(photoUrl));
+
+        var retrieval = await _client.GetAsync(photoUrl);
+        Assert.Equal(HttpStatusCode.OK, retrieval.StatusCode);
+        Assert.Equal("image/png", retrieval.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(png, await retrieval.Content.ReadAsByteArrayAsync());
+
+        var replacement = await UploadEmployeePhotoAsync(employeeId, png, "image/png");
+        Assert.Equal(HttpStatusCode.Created, replacement.StatusCode);
+        using var replacementDocument = JsonDocument.Parse(await replacement.Content.ReadAsStringAsync());
+        var replacementUrl = replacementDocument.RootElement.GetProperty("photoUrl").GetString();
+        Assert.NotEqual(photoUrl, replacementUrl);
+
+        var removal = await _client.DeleteAsync($"/api/v1/employees/{employeeId}/photo");
+        Assert.Equal(HttpStatusCode.NoContent, removal.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync(replacementUrl)).StatusCode);
+    }
+
+    [Fact]
+    public async Task EmployeePhoto_RequiresAuthentication()
+    {
+        var created = await _client.PostAsJsonAsync("/api/v1/employees", new
+        {
+            empCode = $"A-{Guid.NewGuid().ToString("N")[..8]}",
+            fullName = "Anonymous Photo Worker"
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAABRJREFUCJlj/M/A8J+BgYGBiQEKAB8XAgK+3Bg8AAAAAElFTkSuQmCC");
+        var upload = await UploadEmployeePhotoAsync(employeeId, png, "image/png");
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+        using var photoDocument = JsonDocument.Parse(await upload.Content.ReadAsStringAsync());
+        var photoUrl = photoDocument.RootElement.GetProperty("photoUrl").GetString();
+
+        using var anonymousFactory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.UseEnvironment("Testing"));
+        using var anonymous = anonymousFactory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(photoUrl)).StatusCode);
+    }
+
+    private async Task<HttpResponseMessage> UploadEmployeePhotoAsync(Guid employeeId, byte[] bytes, string contentType)
+    {
+        using var content = PhotoForm(bytes, contentType);
+        return await _client.PostAsync($"/api/v1/employees/{employeeId}/photo", content);
+    }
+
+    private static MultipartFormDataContent PhotoForm(byte[] bytes, string contentType)
+    {
+        var content = new MultipartFormDataContent();
+        var file = new ByteArrayContent(bytes);
+        file.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+        content.Add(file, "file", "photo.png");
+        return content;
+    }
+
     public async Task DisposeAsync()
     {
         _client.Dispose();
         await _factory.DisposeAsync();
         if (Directory.Exists(_licenseTempDirectory)) Directory.Delete(_licenseTempDirectory, recursive: true);
+        if (Directory.Exists(_imageTempDirectory)) Directory.Delete(_imageTempDirectory, recursive: true);
         foreach (var (key, value) in _originalEnvironment) Environment.SetEnvironmentVariable(key, value);
     }
 
@@ -421,7 +786,11 @@ internal sealed class TestAuthenticationHandler(IOptionsMonitor<AuthenticationSc
 {
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        var claims = new[] { new Claim("sub", Guid.NewGuid().ToString()), new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()), new Claim(ClaimTypes.Name, "integration-admin"), new Claim("role", "admin") };
+        var header = Request.Headers["X-Test-User"].ToString();
+        var userId = Guid.TryParse(header, out var parsed) ? parsed : Guid.NewGuid();
+        var role = Request.Headers["X-Test-Role"].ToString();
+        if (string.IsNullOrWhiteSpace(role)) role = "admin";
+        var claims = new[] { new Claim("sub", userId.ToString()), new Claim(ClaimTypes.NameIdentifier, userId.ToString()), new Claim(ClaimTypes.Name, $"integration-{role}"), new Claim("role", role) };
         var identity = new ClaimsIdentity(claims, Scheme.Name, ClaimTypes.Name, "role");
         var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(ticket));

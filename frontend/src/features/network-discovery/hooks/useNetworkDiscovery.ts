@@ -1,6 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../lib/api';
-import type { NetworkInterfaceInfo, DiscoveryScanStatus, NetworkCandidate, DiagnosisResult, DiagnosisRequest } from '../types';
+import type { NetworkInterfaceInfo, DiscoveryScanStatus, NetworkCandidate, DiagnosisResult, DiagnosisRequest, DiscoverySettings } from '../types';
 
 export function useNetworkInterfaces() {
   return useQuery({
@@ -62,6 +62,23 @@ export function useCancelScan() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['discovery-status'] });
     },
+  });
+}
+
+export function useDiscoverySettings() {
+  return useQuery({
+    queryKey: ['discovery-settings'],
+    queryFn: async (): Promise<DiscoverySettings> => (await api.get('/devices/discovery/settings')).data,
+    refetchInterval: 10_000
+  });
+}
+
+export function useSaveDiscoverySettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (settings: Omit<DiscoverySettings, 'updatedAt' | 'lastCompletedScanAt' | 'lastScanState' | 'lastScanResultCount'>) =>
+      (await api.put<DiscoverySettings>('/devices/discovery/settings', settings)).data,
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['discovery-settings'] })
   });
 }
 

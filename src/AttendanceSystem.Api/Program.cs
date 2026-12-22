@@ -1,6 +1,7 @@
 using AttendanceSystem.Api.Extensions;
 using AttendanceSystem.Api.Events;
 using AttendanceSystem.Api.Middleware;
+using AttendanceSystem.Infrastructure.Network;
 using AttendanceSystem.Realtime.Hubs;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.Hosting;
@@ -23,6 +24,7 @@ builder.Services.AddHostedService<OutboxEventDispatcher>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddAttendanceSystem(builder.Configuration);
+builder.Services.AddHostedService<BackgroundDiscoveryService>();
 builder.Services.AddJwtAuthentication(builder.Configuration);
 
 builder.Services.AddResponseCompression(options =>

@@ -49,12 +49,13 @@ public sealed class SprintBRegressionTests(SprintBFixture fixture) : IClassFixtu
         var factory = new DeviceDriverFactory(NullLoggerFactory.Instance);
         var processor = new PunchProcessor(db, zone, settings);
         var ingestion = new DoorEventIngestionService(db, NullLogger<DoorEventIngestionService>.Instance);
+        var notifications = new DeviceNotificationService(db);
         var sync = new DeviceSyncService(db, new NullConnectionManager(), resolver, processor, ingestion,
-            new AllowAllLicense(), settings, NullLogger<DeviceSyncService>.Instance);
-        var employees = new EmployeeService(db, audit, factory, settings, resolver, NullLogger<EmployeeService>.Instance);
+            new AllowAllLicense(), settings, new NullRealtimeNotifier(), notifications, NullLogger<DeviceSyncService>.Instance);
+        var employees = new EmployeeService(db, audit, factory, settings, resolver, NullLogger<EmployeeService>.Instance, new NullPhotoStorage());
         var devices = new DeviceService(db, factory, protector, resolver, new AllowAllLicense(), new AllowLocalNetwork(),
             sync, NullLogger<DeviceService>.Instance);
-        var attendance = new AttendanceService(db, processor, audit, NullLogger<AttendanceService>.Instance);
+        var attendance = new AttendanceService(db, processor, audit, zone, NullLogger<AttendanceService>.Instance);
         return (employees, devices, attendance, processor, db);
     }
 
@@ -168,6 +169,19 @@ public sealed class SprintBRegressionTests(SprintBFixture fixture) : IClassFixtu
         Assert.Equal(530, monthRow.WorkMinutes);
         Assert.Equal(50, monthRow.OvertimeMinutes);
         Assert.Equal(1, monthRow.LateDays);
+
+        // A just-after-local-midnight punch on the next local date is still that local date, not the prior UTC date.
+        var edgeDate = date.AddDays(1);
+        var edgeId = Guid.NewGuid();
+        db.AttendanceLogs.Add(new AppAttendanceLog
+        {
+            Id = edgeId, EmployeeId = employee.Value.Id, DeviceId = device.Id,
+            PunchTime = AttendanceSystem.Infrastructure.Time.TimeZoneResolver.LocalToUtc(zone, edgeDate, new TimeOnly(0, 5)),
+            VerificationType = "fingerprint", Direction = "in", EventKey = $"evt-{suffix}-edge"
+        });
+        await db.SaveChangesAsync();
+        var edgeLogs = await attendance.GetLogsAsync(edgeDate, null, null, employee.Value.Id, null, 1, 10, default);
+        Assert.Contains(edgeLogs.Items, x => x.Id == edgeId);
     }
 
     [Fact(Timeout = 60000)]
@@ -269,5 +283,30 @@ public sealed class SprintBRegressionTests(SprintBFixture fixture) : IClassFixtu
     {
         public Task<(ConnectedDevice?, string)> GetOrConnectAsync(Guid deviceId, string brand, DeviceConnection connection, CancellationToken cancellationToken) => Task.FromResult<(ConnectedDevice?, string)>((null, "not connected"));
         public void Invalidate(Guid deviceId) { }
+    }
+
+    private sealed class NullRealtimeNotifier : AttendanceSystem.Infrastructure.Realtime.IDeviceRealtimeNotifier
+    {
+        public Task NotifyConnectionStateChangedAsync(Guid deviceId, string deviceName, string brand, string state, Guid? eventId = null) => Task.CompletedTask;
+        public Task NotifyHealthUpdatedAsync(Guid deviceId, string state, DateTimeOffset? lastSeenAt, DateTimeOffset? lastSynchronizedAt, int consecutiveFailures, DateTimeOffset? nextRetryAt, string? lastError, int recordsRetrieved, int recordsAccepted, Guid? eventId = null) => Task.CompletedTask;
+        public Task NotifyDiscoveryStartedAsync(Guid scanId, string initiatedBy) => Task.CompletedTask;
+        public Task NotifyDiscoveryProgressAsync(Guid scanId, int progress, int devicesFound, string currentStage) => Task.CompletedTask;
+        public Task NotifyDeviceDiscoveredAsync(Guid scanId, string ipAddress, int? port, string? protocol, string? manufacturer, string? model, string? serialNumber, string status) => Task.CompletedTask;
+        public Task NotifyDiscoveryCompletedAsync(Guid scanId, int totalDevices, bool success) => Task.CompletedTask;
+        public Task NotifySynchronizationStartedAsync(Guid deviceId, string deviceName) => Task.CompletedTask;
+        public Task NotifySynchronizationProgressAsync(Guid deviceId, int recordsProcessed, int recordsAccepted, int duplicatesIgnored, int quarantined, string currentStage) => Task.CompletedTask;
+        public Task NotifySynchronizationCompletedAsync(Guid deviceId, string deviceName, bool succeeded, int recordsAccepted, int duplicatesIgnored, int quarantined, int failed, string? errorMessage) => Task.CompletedTask;
+        public Task NotifySynchronizationFailedAsync(Guid deviceId, string deviceName, string errorMessage) => Task.CompletedTask;
+        public Task NotifyAttendanceRecordAcceptedAsync(Guid deviceId, string employeeCode, DateTimeOffset punchTime, string direction, Guid? attendanceLogId) => Task.CompletedTask;
+        public Task NotifyNotificationCreatedAsync(Guid notificationId, Guid deviceId, string deviceName, string severity, string title, string message) => Task.CompletedTask;
+    }
+
+    private sealed class NullPhotoStorage : AttendanceSystem.Application.Abstractions.IEmployeePhotoStorage
+    {
+        public Task<string> StoreAsync(Guid employeeId, Stream stream, string contentType, CancellationToken cancellationToken) => Task.FromResult(string.Empty);
+        public Task<Stream?> GetAsync(Guid employeeId, string storageKey, CancellationToken cancellationToken) => Task.FromResult<Stream?>(null);
+        public Task<bool> DeleteAsync(Guid employeeId, string storageKey, CancellationToken cancellationToken) => Task.FromResult(false);
+        public string GetPublicUrl(Guid employeeId, string storageKey) => string.Empty;
+        public Task<bool> ExistsAsync(Guid employeeId, string storageKey, CancellationToken cancellationToken) => Task.FromResult(false);
     }
 }

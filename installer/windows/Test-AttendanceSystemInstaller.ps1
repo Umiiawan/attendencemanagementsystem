@@ -186,11 +186,48 @@ function Invoke-TestPsql([string]$Database, [string]$Sql, [string]$User, [string
     }
 }
 
-function Invoke-Install([string]$Label) {
+
+function Assert-NetworkMode([string]$Label, [string]$Mode) {
+    $port = Get-AppPort
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+    if ($listeners.Count -eq 0) { throw 'No TCP listener was found for the application port.' }
+    $rules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Attendance System API*' })
+    if ($Mode -eq 'localhost') {
+        $public = @($listeners | Where-Object { $_.LocalAddress -notin @('127.0.0.1', '::1') })
+        if ($public.Count -gt 0) { throw "The default installation listened on a non-loopback address: $($public.LocalAddress -join ', ')" }
+        if ($rules.Count -ne 0) { throw 'A LAN firewall rule exists even though LAN access was not selected.' }
+        Record "$Label-localhost-only" PASS
+    } elseif ($Mode -eq 'lan') {
+        $lan = @($listeners | Where-Object { $_.LocalAddress -in @('0.0.0.0', '::') })
+        if ($lan.Count -eq 0) { throw 'LAN mode was selected but the API did not bind to all interfaces.' }
+        if ($rules.Count -eq 0) { throw 'LAN mode was selected but no scoped firewall rule was created.' }
+        if (@($rules | Where-Object { $_.Profile -notmatch 'Domain|Private' }).Count -gt 0) { throw 'Firewall rule scope is broader than Domain/Private.' }
+        Record "$Label-lan-authorized" PASS
+    } else { throw "Unknown network mode $Mode" }
+}
+
+function Assert-PreUpgradeBackup {
+    $dir = Join-Path $DataDir 'backups\pre-upgrade'
+    if (-not (Test-Path $dir)) { throw 'Pre-upgrade backup directory was not created.' }
+    $manifestFile = Get-ChildItem -LiteralPath $dir -Filter 'pre-upgrade-manifest.json' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($null -eq $manifestFile) { throw 'Pre-upgrade backup manifest is missing.' }
+    $manifest = Get-Content -LiteralPath $manifestFile.FullName -Raw | ConvertFrom-Json
+    $dump = Join-Path $dir ([string]$manifest.dumpFile)
+    if (-not (Test-Path -LiteralPath $dump)) { throw 'Pre-upgrade dump referenced by the manifest is missing.' }
+    $item = Get-Item -LiteralPath $dump
+    if ($item.Length -ne [long]$manifest.dumpBytes) { throw 'Pre-upgrade dump size does not match its manifest.' }
+    $actualHash = (Get-FileHash -LiteralPath $dump -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne ([string]$manifest.dumpSha256).ToLowerInvariant()) { throw 'Pre-upgrade dump hash does not match its manifest.' }
+    $list = & (Join-Path $AppDir 'PostgreSQL\pgsql\bin\pg_restore.exe') --list $dump
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($list | Out-String))) { throw 'Pre-upgrade backup failed pg_restore --list verification.' }
+    Record 'pre-upgrade-backup' PASS $manifest.dumpFile
+}
+
+function Invoke-Install([string]$Label, [string]$Tasks = 'desktopicon') {
     $log = Join-Path $OutputDir ($Label + '-setup.log')
     Write-Host "[START] $Label"
     $log = [System.IO.Path]::GetFullPath($log)
-    $proc = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/SP-', "/LOG=`"$log`"", '/TASKS="desktopicon,firewall"') -PassThru
+    $proc = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/SP-', "/LOG=`"$log`"", ('/TASKS="' + $Tasks + '"')) -PassThru
     $deadline = (Get-Date).AddMinutes(10)
 
     while (-not $proc.WaitForExit(15000)) {
@@ -336,7 +373,7 @@ function Assert-Database([string]$Label) {
     $Port = [int]$c.Port
     $migrations = Invoke-TestPsql $c.Database 'SELECT COUNT(*) FROM "__EFMigrationsHistory";' $c.User $c.Password $Port
     $count = [int](($migrations -split "`r?`n")[-1].Trim())
-    if ($count -lt 8) { throw "Expected at least 8 migrations; found $count." }
+    if ($count -lt 10) { throw "Expected at least 10 migrations; found $count." }
     if ($Label -eq 'fresh') {
         $script:DatabaseMarker = [Guid]::NewGuid().ToString('N')
         $sql = "CREATE TABLE acceptance_marker (id integer primary key, note text); INSERT INTO acceptance_marker (id, note) VALUES (1, '$script:DatabaseMarker');"
@@ -373,15 +410,18 @@ try {
     Invoke-Install 'fresh-install'
     Test-Application 'fresh'
     Assert-Shortcuts
+    Assert-NetworkMode 'fresh' 'localhost'
     Assert-Database 'fresh'
     $port = Get-AppPort
     Set-TestOwnerHash
     Invoke-Activation $port
     Invoke-AdminSignupAndLogin $port
 
-    Invoke-Install 'repair-install'
+    Invoke-Install 'repair-install' 'desktopicon,firewall'
     Test-Application 'repair'
+    Assert-NetworkMode 'repair' 'lan'
     Assert-Database 'repair'
+    Assert-PreUpgradeBackup
     $port = Get-AppPort
     $loginBody = @{ username = $script:AdminUser; password = $script:AdminPassword } | ConvertTo-Json
     $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
@@ -394,7 +434,7 @@ try {
     Stop-Service -Name 'AttendanceSystemWorker' -Force -ErrorAction Stop
     $configPath = Join-Path $DataDir 'config\appsettings.Production.json'
     Move-Item -LiteralPath $configPath -Destination ($configPath + '.removed-for-recovery-test') -Force
-    Invoke-Install 'recovery-install'
+    Invoke-Install 'recovery-install' 'desktopicon,firewall'
     Test-Application 'recovery'
     Assert-Database 'recovery'
     $port = Get-AppPort
@@ -402,6 +442,10 @@ try {
     if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Recovery did not preserve activation/admin state.' }
     Record 'recovery-preserves-data' PASS
 
+    $photoMarker = Join-Path $DataDir 'employee_photos\acceptance-photo-marker.txt'
+    $snapshotMarker = Join-Path $DataDir 'attendance_snapshots\acceptance-snapshot-marker.txt'
+    Set-Content -LiteralPath $photoMarker -Value 'preserve-me' -Encoding ASCII
+    Set-Content -LiteralPath $snapshotMarker -Value 'preserve-me' -Encoding ASCII
     $uninstaller = Join-Path $AppDir 'unins000.exe'
     if (-not (Test-Path $uninstaller)) { throw 'Uninstaller is missing.' }
     Write-Host '[START] Uninstall'
@@ -422,6 +466,9 @@ try {
     if (-not (Test-Path (Join-Path $DataDir 'PostgreSQL\data\PG_VERSION'))) { throw 'Uninstall removed the PostgreSQL data directory.' }
     if (-not (Test-Path (Join-Path $DataDir 'config\appsettings.Production.json'))) { throw 'Uninstall removed protected customer configuration.' }
     if (-not (Test-Path (Join-Path $DataDir 'secrets\owner-credential.hash'))) { throw 'Uninstall removed activation state.' }
+    if (-not (Test-Path $photoMarker)) { throw 'Uninstall removed an employee photo storage marker.' }
+    if (-not (Test-Path $snapshotMarker)) { throw 'Uninstall removed an attendance snapshot storage marker.' }
+    if (-not (Test-Path (Join-Path $DataDir 'backups\pre-upgrade'))) { throw 'Uninstall removed pre-upgrade backups.' }
     Record 'uninstall-preserves-data' PASS
     Record 'acceptance' PASS
 } catch {

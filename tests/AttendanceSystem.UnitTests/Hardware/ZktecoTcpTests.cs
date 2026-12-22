@@ -124,13 +124,140 @@ public sealed class ZktecoTcpTests
         var server = ServePullAsync(listener, buffer, 1);
         var driver = new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance);
 
-        var result = await driver.PullPunchesAsync(Connection(port), DateTimeOffset.UtcNow.AddDays(-2), default);
+        var result = await driver.PullPunchesAsync(Connection(port),
+            new DateTimeOffset(2026, 12, 9, 0, 0, 0, TimeSpan.Zero), default);
 
         result.Succeeded.Should().BeTrue(result.Message);
         result.Punches.Should().ContainSingle();
         result.Punches[0].EmployeeCode.Should().Be("EMP-77");
         result.Punches[0].Direction.Should().Be("out");
         result.Punches[0].VerificationType.Should().Be("card");
+        await server;
+    }
+
+    [Fact]
+    public async Task PullPunches_ParsesMultiple40ByteRecords()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var records = new[]
+        {
+            Record40("EMP-77", new DateTime(2026, 12, 9, 10, 0, 0), status: 1, punch: 2),
+            Record40("EMP-88", new DateTime(2026, 12, 9, 11, 0, 0), status: 0, punch: 1, uid: 10)
+        };
+        var buffer = BuildBuffer(records);
+        var server = ServePullAsync(listener, buffer, 2);
+        var driver = new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance);
+
+        var result = await driver.PullPunchesAsync(Connection(port, timeZone: "Asia/Karachi"),
+            new DateTimeOffset(2026, 12, 9, 0, 0, 0, TimeSpan.Zero), default);
+
+        result.Succeeded.Should().BeTrue(result.Message);
+        result.Punches.Should().HaveCount(2);
+        result.Punches.Select(x => x.EmployeeCode).Should().BeEquivalentTo("EMP-77", "EMP-88");
+        result.Punches.Should().Contain(x => x.EmployeeCode == "EMP-88" && x.Direction == "in" && x.VerificationType == "fingerprint");
+        await server;
+    }
+
+    [Fact]
+    public async Task PullPunches_SkipsInvalidTimestampsAndInvalidEmployeeCodes()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var invalidTime = Record40("BAD-TIME", new DateTime(2026, 12, 9, 10, 0, 0), 1, 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(invalidTime.AsSpan(27), uint.MaxValue);
+        var invalidCode = Record40("   ", new DateTime(2026, 12, 9, 10, 5, 0), 1, 2, uid: 3);
+        var valid = Record40("EMP-99", new DateTime(2026, 12, 9, 10, 10, 0), 0, 1, uid: 4);
+        var buffer = BuildBuffer(new[] { invalidTime, invalidCode, valid });
+        var server = ServePullAsync(listener, buffer, 3);
+        var driver = new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance);
+
+        var result = await driver.PullPunchesAsync(Connection(port),
+            new DateTimeOffset(2026, 12, 9, 0, 0, 0, TimeSpan.Zero), default);
+
+        result.Succeeded.Should().BeTrue(result.Message);
+        result.Punches.Should().ContainSingle();
+        result.Punches[0].EmployeeCode.Should().Be("EMP-99");
+        await server;
+    }
+
+    [Fact]
+    public async Task PullPunches_TruncatedBuffer_ReturnsInvalidResponse()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var record = Record40("EMP-77", new DateTime(2026, 12, 9, 10, 0, 0), 1, 2);
+        var buffer = new byte[4 + 20];
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer, 40);
+        record.AsSpan(0, 20).CopyTo(buffer.AsSpan(4));
+        var server = ServePullAsync(listener, buffer, 1);
+        var driver = new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance);
+
+        var result = await driver.PullPunchesAsync(Connection(port),
+            new DateTimeOffset(2026, 12, 9, 0, 0, 0, TimeSpan.Zero), default);
+
+        result.Succeeded.Should().BeFalse();
+        result.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+        result.Punches.Should().BeEmpty();
+        await server;
+    }
+
+    [Fact]
+    public async Task PullPunches_UnsupportedRecordSize_ReturnsIncompatibleFirmware()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var buffer = new byte[4 + 24];
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer, 24);
+        var server = ServePullAsync(listener, buffer, 1);
+        var driver = new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance);
+
+        var result = await driver.PullPunchesAsync(Connection(port),
+            new DateTimeOffset(2026, 12, 9, 0, 0, 0, TimeSpan.Zero), default);
+
+        result.Succeeded.Should().BeFalse();
+        result.Code.Should().Be(DeviceErrorCode.IncompatibleFirmware);
+        result.Punches.Should().BeEmpty();
+        await server;
+    }
+
+    [Fact]
+    public async Task PullPunches_MalformedPacket_ReturnsInvalidResponse()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            while (true)
+            {
+                var request = await ReadRequestAsync(stream);
+                if (request.Command == 1000)
+                {
+                    await stream.WriteAsync(Response(2000, request, []));
+                    continue;
+                }
+                if (request.Command == 50)
+                {
+                    await stream.WriteAsync(new byte[16]);
+                    return;
+                }
+                return;
+            }
+        });
+        var driver = new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance);
+
+        var result = await driver.PullPunchesAsync(Connection(port, timeout: 1),
+            new DateTimeOffset(2026, 12, 9, 0, 0, 0, TimeSpan.Zero), default);
+
+        result.Succeeded.Should().BeFalse();
+        result.Code.Should().Be(DeviceErrorCode.InvalidResponse);
         await server;
     }
 
@@ -166,6 +293,31 @@ public sealed class ZktecoTcpTests
         record[8] = status;
         record[9] = punch;
         return record;
+    }
+
+    private static byte[] Record40(string employeeCode, DateTime time, byte status, byte punch, uint uid = 9)
+    {
+        var record = new byte[40];
+        BinaryPrimitives.WriteUInt16LittleEndian(record, (ushort)uid);
+        Encoding.ASCII.GetBytes(employeeCode).CopyTo(record, 2);
+        record[26] = status;
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(27), EncodeTime(time));
+        record[31] = punch;
+        return record;
+    }
+
+    private static byte[] BuildBuffer(IReadOnlyList<byte[]> records)
+    {
+        var total = records.Sum(x => x.Length);
+        var buffer = new byte[4 + total];
+        BinaryPrimitives.WriteUInt32LittleEndian(buffer, (uint)total);
+        var offset = 4;
+        foreach (var record in records)
+        {
+            record.CopyTo(buffer, offset);
+            offset += record.Length;
+        }
+        return buffer;
     }
 
     private static uint EncodeTime(DateTime time)

@@ -2,6 +2,7 @@ using System.Text.Json;
 using AttendanceSystem.Application.DTOs.Attendance;
 using AttendanceSystem.Application.DTOs.Events;
 using AttendanceSystem.Infrastructure.Persistence;
+using AttendanceSystem.Realtime.Events;
 using AttendanceSystem.Realtime.Hubs;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -124,6 +125,35 @@ public sealed class OutboxEventDispatcher(
                 var payload = Deserialize<DeviceStatusPayload>(item.Payload);
                 foreach (var role in new[] { "admin", "hr", "guard" })
                     await devices.Clients.Group(role).DeviceStatusChanged(payload.DeviceId, payload.Status, item.Id);
+                break;
+            }
+            case "DeviceSynchronizationStarted":
+            {
+                var payload = Deserialize<DeviceSynchronizationStartedEvent>(item.Payload) with { EventId = item.Id };
+                foreach (var role in new[] { "admin", "hr", "guard" })
+                    await devices.Clients.Group(role).DeviceSynchronizationStarted(payload);
+                break;
+            }
+            case "DeviceSynchronizationCompleted":
+            {
+                var payload = Deserialize<DeviceSynchronizationCompletedEvent>(item.Payload) with { EventId = item.Id };
+                foreach (var role in new[] { "admin", "hr", "guard" })
+                    await devices.Clients.Group(role).DeviceSynchronizationCompleted(payload);
+                break;
+            }
+            case "DeviceSynchronizationFailed":
+            {
+                var payload = Deserialize<DeviceSynchronizationFailedEvent>(item.Payload) with { EventId = item.Id };
+                foreach (var role in new[] { "admin", "hr", "guard" })
+                    await devices.Clients.Group(role).DeviceSynchronizationFailed(payload);
+                break;
+            }
+            case "DeviceNotificationCreated":
+            {
+                var payload = Deserialize<DeviceNotificationCreatedEvent>(item.Payload) with { EventId = item.Id };
+                if (payload.DeviceId != Guid.Empty)
+                    await devices.Clients.Group($"device:{payload.DeviceId}").DeviceNotificationCreated(payload);
+                await devices.Clients.Group("notifications").DeviceNotificationCreated(payload);
                 break;
             }
             case "DeviceError":

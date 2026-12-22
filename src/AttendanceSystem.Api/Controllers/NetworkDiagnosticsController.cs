@@ -8,24 +8,27 @@ using Microsoft.AspNetCore.Mvc;
 namespace AttendanceSystem.Api.Controllers;
 
 [ApiController]
-[Route("api/devices/network")]
+[Route("api/v1/devices/network")]
 public class NetworkDiagnosticsController : ControllerBase
 {
     [HttpGet("interfaces")]
-    [Authorize(Roles = "Administrator")]
+    [Authorize(Policy = "AdminOnly")]
     public IActionResult GetInterfaces()
     {
         var interfaces = NetworkInterface.GetAllNetworkInterfaces()
             .Where(ni => ni.OperationalStatus == OperationalStatus.Up)
             .Select(ni => new NetworkInterfaceInfo(ni))
             .Where(info => info.IsEthernet || info.IsWifi)
+            .Select(info => new NetworkInterfaceView(info.Id, info.Name, info.Description, info.Status.ToString(),
+                info.IsEthernet, info.IsWifi, info.IsActive, info.IPv4Addresses.Select(address => address.ToString()).ToList(),
+                info.IPv4SubnetMasks, info.IPv4PrefixLengths, info.Gateways.Select(gateway => gateway.ToString()).ToList()))
             .ToArray();
 
         return Ok(interfaces);
     }
 
     [HttpPost("diagnose")]
-    [Authorize(Roles = "Administrator")]
+    [Authorize(Policy = "AdminOnly")]
     public IActionResult Diagnose([FromBody] NetworkDiagnoseRequest request)
     {
         var interfaces = NetworkInterface.GetAllNetworkInterfaces()

@@ -42,6 +42,19 @@ export interface DiagnosisResult {
   } | null;
 }
 
+export interface DiscoverySettings {
+  autoDiscoveryEnabled: boolean;
+  scanOnStartup: boolean;
+  scanOnNetworkChanges: boolean;
+  periodicDiscoveryEnabled: boolean;
+  periodicIntervalSeconds: number;
+  authorizedInterfaceIds: string[];
+  updatedAt: string;
+  lastCompletedScanAt: string | null;
+  lastScanState: string;
+  lastScanResultCount: number;
+}
+
 export interface DiagnosisRequest {
   interfaceId: string;
   connectionType: string;

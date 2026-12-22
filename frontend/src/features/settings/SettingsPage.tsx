@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, getErrorMessage } from '../../lib/api';
 import { useToast } from '../../components/ui/Toast';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
 import { PageHeader } from '../../components/ui/PageHeader';
-import { Select } from '../../components/ui/forms';
+import { Checkbox, Select } from '../../components/ui/forms';
 import { ErrorState, SectionTitle } from '../../components/ui/primitives';
 import { useSettings, useSaveSettings } from './hooks/useSettings';
 import type { PunchPolicy, Shift } from '../../lib/types';
@@ -17,10 +17,22 @@ export function SettingsPage() {
   const save = useSaveSettings();
   const policies = useQuery({ queryKey: ['policies', 'options'], queryFn: async () => (await api.get<PunchPolicy[]>('/punch-policies')).data });
   const shifts = useQuery({ queryKey: ['shifts', 'options'], queryFn: async () => (await api.get<Shift[]>('/shifts')).data });
+  const queryClient = useQueryClient();
   const [form, setForm] = useState(settings.data);
   const [error, setError] = useState('');
+  const privacy = useQuery({
+    queryKey: ['image-privacy-settings'],
+    queryFn: async () => (await api.get<{ snapshotCollectionEnabled: boolean; snapshotRetentionDays: number }>('/image-privacy/settings')).data
+  });
+  const [privacyForm, setPrivacyForm] = useState<{ snapshotCollectionEnabled: boolean; snapshotRetentionDays: number } | null>(null);
+  const savePrivacy = useMutation({
+    mutationFn: async () => (await api.put('/image-privacy/settings', privacyForm)).data,
+    onSuccess: () => { toast('Image privacy settings saved'); void queryClient.invalidateQueries({ queryKey: ['image-privacy-settings'] }); },
+    onError: (mutationError) => toast(getErrorMessage(mutationError), 'error')
+  });
 
   useEffect(() => { if (settings.data) setForm(settings.data); }, [settings.data]);
+  useEffect(() => { if (privacy.data) setPrivacyForm(privacy.data); }, [privacy.data]);
 
   async function submit() {
     if (!form) return;
@@ -73,6 +85,26 @@ export function SettingsPage() {
           <Input label="Initial punch lookback (hours)" type="number" min={1} max={720} value={form.initialPunchLookbackHours} onChange={(event) => setForm({ ...form, initialPunchLookbackHours: Number(event.target.value) })} />
         </div>
         <p className="px-4 pb-4 text-xs text-slate-500">Backups run in the Windows Worker with PostgreSQL client tools. Executing a restore is not exposed through this API; follow the backup and recovery runbook on the server.</p>
+      </Card>
+      <Card>
+        <SectionTitle title="Image privacy" />
+        {privacy.isError ? <div className="p-4"><ErrorState message={getErrorMessage(privacy.error)} onRetry={() => void privacy.refetch()} /></div>
+          : !privacyForm ? <div className="p-6 text-sm text-slate-500">Loading image privacy settings…</div>
+          : (
+            <div className="space-y-4 p-4">
+              <Checkbox label="Collect machine-captured attendance snapshots when a supported adapter provides them"
+                checked={privacyForm.snapshotCollectionEnabled}
+                onChange={(value) => setPrivacyForm({ ...privacyForm, snapshotCollectionEnabled: value })} />
+              <div className="max-w-xs">
+                <Input label="Snapshot retention (days)" type="number" min={1} max={3650} value={privacyForm.snapshotRetentionDays}
+                  onChange={(event) => setPrivacyForm({ ...privacyForm, snapshotRetentionDays: Number(event.target.value) })} />
+              </div>
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                Snapshot collection is disabled by default and remains blocked until a verified device adapter is available. Snapshot retention never deletes employee profile photos or attendance records. Expired snapshot files are cleaned by the Worker under an explicit audit event.
+              </div>
+              <div className="flex justify-end"><Button variant="secondary" loading={savePrivacy.isPending} onClick={() => void savePrivacy.mutateAsync()}>Save image privacy</Button></div>
+            </div>
+          )}
       </Card>
       {error && <ErrorState message={error} />}
     </div>

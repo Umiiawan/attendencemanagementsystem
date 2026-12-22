@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Xml;
 using System.Xml.Linq;
 using AttendanceSystem.Application.DTOs.Devices;
 using Microsoft.Extensions.Logging;
@@ -58,7 +59,7 @@ public sealed class HikvisionDriver : IDeviceDriver, IDisposable
 
         try
         {
-            var document = XDocument.Parse(body);
+            var document = ParseXml(body);
             var info = new DeviceInfoDto(
                 Text(document, "manufacturer") ?? "Hikvision",
                 Text(document, "model"),
@@ -481,6 +482,18 @@ public sealed class HikvisionDriver : IDeviceDriver, IDisposable
                 if (FindInt(item, name) is int nested) return nested;
         }
         return null;
+    }
+
+    private static XDocument ParseXml(string body)
+    {
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = 2_000_000
+        };
+        using var reader = XmlReader.Create(new StringReader(body), settings);
+        return XDocument.Load(reader, LoadOptions.None);
     }
 
     private static string? Text(XDocument document, string name)

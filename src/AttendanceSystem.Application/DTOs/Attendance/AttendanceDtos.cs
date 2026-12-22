@@ -4,11 +4,19 @@ namespace AttendanceSystem.Application.DTOs.Attendance;
 
 public sealed record AttendanceDailyDto(Guid SummaryId, Guid EmployeeId, string EmployeeCode, string EmployeeName,
     Guid? DepartmentId, string? Department, DateOnly Date, DateTimeOffset? FirstIn, DateTimeOffset? LastOut,
-    int WorkMinutes, int BreakMinutes, int LateMinutes, int EarlyOutMinutes, int OvertimeMinutes, string Status);
+    int WorkMinutes, int BreakMinutes, int LateMinutes, int EarlyOutMinutes, int OvertimeMinutes, string Status,
+    string? EmployeePhotoUrl, bool EmployeeHasPhoto, string? EmployeePhotoContentType);
 public sealed record AttendanceLogDto(Guid Id, Guid? EmployeeId, string? EmployeeCode, string? EmployeeName,
     Guid? DeviceId, Guid? DoorId, DateTimeOffset PunchTime, string VerificationType, string Direction, bool IsProcessed)
 {
     public Guid? EventId { get; init; }
+    public string? DepartmentName { get; init; }
+    public string? DeviceName { get; init; }
+    public string? EmployeePhotoUrl { get; init; }
+    public bool EmployeeHasPhoto { get; init; }
+    public string? EmployeePhotoContentType { get; init; }
+    public string? AttendanceStatus { get; init; }
+    public string? ShiftName { get; init; }
 }
 public sealed record PunchPairDto(int Index, DateTimeOffset InTime, DateTimeOffset? OutTime, int? DurationMinutes, bool IsBreak);
 public sealed record AttendanceSummaryDetailDto(AttendanceDailyDto Summary, IReadOnlyList<PunchPairDto> Pairs);

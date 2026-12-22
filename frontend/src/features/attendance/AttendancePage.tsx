@@ -15,6 +15,7 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Modal } from '../../components/ui/Modal';
 import { EmployeePicker } from '../../components/ui/EmployeePicker';
+import { EmployeeAvatar } from '../../components/ui/EmployeeAvatar';
 import { DataTable, Pagination, Toolbar, type Column } from '../../components/ui/DataTable';
 import { Drawer } from '../../components/ui/Drawer';
 import { EmptyState, ErrorState, Skeleton } from '../../components/ui/primitives';
@@ -61,7 +62,8 @@ function DailyView({ admin }: { admin: boolean }) {
   const recompute = useRecompute();
 
   const columns: Column<AttendanceDaily>[] = [
-    { key: 'employee', header: 'Employee', render: (row) => <button className="text-left" onClick={() => setSelected(row)}>
+    { key: 'employee', header: 'Employee', render: (row) => <button className="text-left flex items-center gap-2" onClick={() => setSelected(row)}>
+      <EmployeeAvatar name={row.employeeName} code={row.employeeCode} photoUrl={row.employeeHasPhoto ? row.employeePhotoUrl : null} className="h-6 w-6 text-xs" />
       <span className="block font-medium text-ink hover:text-accent">{row.employeeName}</span><span className="text-xs text-slate-500">{row.employeeCode}</span></button> },
     { key: 'department', header: 'Department', render: (row) => row.department ?? '—' },
     { key: 'in', header: 'First in', render: (row) => row.firstIn ? formatDateTime(row.firstIn).split(', ').pop() : '—' },

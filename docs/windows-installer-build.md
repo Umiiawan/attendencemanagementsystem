@@ -1,6 +1,6 @@
 # Windows installer build and acceptance
 
-The Windows installer **1.1.0** is built on a **Windows x64** machine (or the provided GitHub Actions Windows runner). The
+The Windows installer **1.2.0** is built on a **Windows x64** machine (or the provided GitHub Actions Windows runner). The
 macOS build environment cannot produce or execute `AttendanceSystem-Setup-x64.exe`; this document is the exact
 procedure for the owner.
 
@@ -9,11 +9,12 @@ procedure for the owner.
 - self-contained .NET 8 API, Worker and Setup applications (Windows x64; no .NET runtime install required);
 - the compiled React frontend in the API web root;
 - all schema migrations (compiled into `AttendanceSystem.Infrastructure.dll`);
-- the trimmed official PostgreSQL **16.10** Windows x64 binaries (`pgsql/bin`, `pgsql/lib`, `pgsql/share`);
+- the trimmed official PostgreSQL **16.16** Windows x64 binaries (`pgsql/bin`, `pgsql/lib`, `pgsql/share`);
 - the Microsoft Visual C++ 2015-2022 x64 runtime installer;
 - the owner activation credential **BCrypt verifier** only;
 - installation and uninstallation PowerShell helpers;
-- customer PDF manuals, commercial license, third-party notices, release notes and known limitations.
+- customer PDF manuals and updated H08.1 installation/upgrade/dependency guides, commercial license, third-party notices, release notes and known limitations;
+- a generated `build-manifest.json` and SHA-256 checksum file in the customer package.
 
 Nothing is downloaded during customer installation.
 
@@ -78,7 +79,7 @@ Prerequisites on the authorized Windows 11 x64 build machine:
 - Node.js 20+ and npm.
 - Inno Setup 6 (`iscc`).
 - Git and the repository checkout.
-- `installer/postgres/postgresql-16.10-1-windows-x64-minimal.zip` (41 MB, SHA-256 below).
+- `installer/postgres/postgresql-16.16-1-windows-x64-minimal.zip` (44 MB, SHA-256 below).
 - `installer/postgres/VC_redist.x64.exe` (24 MB, SHA-256 below).
 
 ```powershell
@@ -98,12 +99,15 @@ Output:
 
 ```
 release\customer\AttendanceSystem-Setup-x64.exe
+release\customer\build-manifest.json
 release\customer\SHA256SUMS.txt
 ```
 
 The build script publishes the API, Worker and Setup for `win-x64` self-contained, builds the frontend, copies it
 into the API web root, validates the owner hash, writes the commercial licensing configuration, rejects vendor tools,
-private keys and `.lic` files, and compiles the Inno Setup installer. It does not print the owner credential.
+private keys, `.lic` files, development settings and mutable data directories, verifies required native files and
+PostgreSQL backup tools, compiles the Inno Setup installer, and writes the immutable build manifest and checksum file.
+It does not print the owner credential.
 
 ## 3. GitHub Actions (no Windows machine required)
 
@@ -117,9 +121,11 @@ The workflow is `.github/workflows/windows-installer.yml`. It runs only on an au
 6. The `acceptance` job runs the generated installer on a clean Windows Server runner. It tests fresh installation, services, migrations, health, frontend, activation, administrator signup/login, repair, controlled interrupted-configuration recovery and uninstall data preservation.
 7. Download the approved artifact **AttendanceSystem-Customer-Package-Approved** only after the acceptance job passes. Extract and verify `SHA256SUMS.txt`.
 
-The workflow verifies the bundled PostgreSQL and VC++ payload hashes, writes the owner verifier to an ephemeral
-runner file, builds the installer, checks that it is a real >50 MB artifact, assembles the customer package, and
-uploads only that package. It does not upload source code to an external service. The separate acceptance job
+The workflow first runs a source regression gate (frontend typecheck/build, backend build, unit and integration tests).
+It then verifies the bundled PostgreSQL/VC++ payload hashes, writes the owner verifier to an ephemeral runner file,
+builds the installer with native/payload checks, verifies the generated manifest, checks that the artifact is a real
+>50 MB executable, and assembles/uploads the customer package. The package includes `build-manifest.json`, the H08.1
+guides, release notes and a package SHA256SUMS file. It does not upload source code to an external service. The separate acceptance job
 replaces the installed verifier with the isolated test verifier before exercising activation; the production hash
 in the shipped installer is never used for the test. A Windows Server runner is **not** a Windows 10/11 desktop:
 desktop testing remains a required manual acceptance step.
@@ -139,22 +145,25 @@ Then recompute `SHA256SUMS.txt`. Code signing is optional and was not performed 
 
 ## 5. Offline PostgreSQL payload
 
-- Source: official EnterpriseDB PostgreSQL 16.10-1 Windows x64 binaries zip.
+- Source: official EnterpriseDB PostgreSQL 16.16-1 Windows x64 binaries zip.
 - The installer uses a trimmed copy containing only `pgsql/bin`, `pgsql/lib` and `pgsql/share` (no pgAdmin,
   StackBuilder, documentation or headers).
-- File: `installer/postgres/postgresql-16.10-1-windows-x64-minimal.zip`
-- SHA-256: `fd1a539d8161379fa3b338e09be50f20eb8ee6e12f6827d3916d97bcb6e28643`
+- File: `installer/postgres/postgresql-16.16-1-windows-x64-minimal.zip`
+- SHA-256: `d0d2a5f8eb5f001936cdb70a961da03664c53576656bb4b40ef831765bd900a7`
 - Microsoft VC++ 2015-2022 x64 runtime: `installer/postgres/VC_redist.x64.exe`
 - SHA-256: `cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b`
 
 The install helper validates the payload, extracts PostgreSQL, runs `initdb` with a temporary password file whose
 ACL is restricted to the elevated process, rewrites the managed localhost/port block idempotently, verifies SCRAM
 authentication, registers `AttendanceSystemPostgres` under `NT AUTHORITY\NetworkService` (LocalSystem fallback only
-if the service cannot start), and grants only the data-directory access the service needs. It creates the
+if the service cannot start), and grants only the data-directory access the service needs. On an existing database it creates and verifies a pre-upgrade
+backup (`pg_dump` custom format, `pg_restore --list`, SHA-256 manifest) before applying migrations. It creates the
 `attendance_app` role and `attendance` database independently, verifies the application login without altering an
-existing password, applies migrations, writes protected configuration, and creates API/Worker services with
-explicit content roots, PostgreSQL dependencies, automatic startup, restart recovery and least-privilege
-`NT AUTHORITY\LocalService` identities where possible. It does not report success until PostgreSQL, API and Worker
+existing password, applies migrations, writes protected configuration with ProgramData photo/snapshot/backup paths,
+and creates API/Worker services with explicit content roots, PostgreSQL dependencies, automatic startup, restart
+recovery, least-privilege `NT AUTHORITY\LocalService` identities where possible, and the bundled PostgreSQL bin directory
+on the service PATH. By default the API binds `127.0.0.1`; the scoped Domain/Private firewall rule and all-interface
+binding occur only when the LAN task is explicitly selected. It does not report success until PostgreSQL, API and Worker
 are running, the API health endpoint returns 200, and the frontend and activation screen are reachable.
 
 ## 6. Windows acceptance checklist
@@ -166,6 +175,8 @@ The current build environment is macOS, so every item below is **BLOCKED** here 
 | Check | Status in this environment |
 |---|---|
 | Clean offline installation (network disabled) | BLOCKED - no Windows host |
+| Default localhost-only mode and explicit LAN opt-in | BLOCKED |
+| Pre-upgrade backup created and verified before migrations | BLOCKED |
 | PostgreSQL service, database creation, migrations | BLOCKED |
 | Owner activation with the owner credential | BLOCKED |
 | One-time administrator signup | BLOCKED |

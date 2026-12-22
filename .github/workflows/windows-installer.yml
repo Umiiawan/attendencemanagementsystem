@@ -26,7 +26,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  regression:
+    name: Source regression gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Frontend typecheck and production build
+        run: |
+          cd frontend
+          npm ci
+          npx tsc -b
+          npm run build
+      - name: Backend build
+        run: dotnet build AttendanceSystem.sln -c Release
+      - name: Unit tests
+        run: dotnet test tests/AttendanceSystem.UnitTests -c Release --no-build
+      - name: Integration tests
+        run: dotnet test tests/AttendanceSystem.IntegrationTests -c Release --no-build
+
   build:
+    needs: regression
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -44,16 +70,30 @@ jobs:
         shell: pwsh
         run: choco install innosetup --no-progress -y
 
+      - name: Validate installer PowerShell syntax and H08.1 policies
+        shell: pwsh
+        run: |
+          foreach ($file in @('installer/windows/Install-AttendanceSystem.ps1','installer/windows/Test-AttendanceSystemInstaller.ps1','installer/windows/Uninstall-AttendanceSystem.ps1','installer/windows/Prepare-AttendanceSystem.ps1','installer/build-installer.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { throw "$file has PowerShell syntax errors: $($errors | Out-String)" }
+          }
+          $installer = Get-Content 'installer/windows/Install-AttendanceSystem.ps1' -Raw
+          foreach ($required in @('pre-upgrade-backup','pg_restore.exe','employee_photos','attendance_snapshots','127.0.0.1','OpenFirewall')) {
+            if ($installer -notmatch [regex]::Escape($required)) { throw "Installer helper is missing expected H08.1 behavior: $required" }
+          }
+
       - name: Verify offline PostgreSQL and VC++ payload hashes
         shell: pwsh
         run: |
-          $pg = 'installer/postgres/postgresql-16.10-1-windows-x64-minimal.zip'
+          $pg = 'installer/postgres/postgresql-16.16-1-windows-x64-minimal.zip'
           $vc = 'installer/postgres/VC_redist.x64.exe'
           if (-not (Test-Path $pg)) { throw "Missing $pg" }
           if (-not (Test-Path $vc)) { throw "Missing $vc" }
           $pgHash = (Get-FileHash $pg -Algorithm SHA256).Hash.ToLower()
           $vcHash = (Get-FileHash $vc -Algorithm SHA256).Hash.ToLower()
-          if ($pgHash -ne 'fd1a539d8161379fa3b338e09be50f20eb8ee6e12f6827d3916d97bcb6e28643') { throw "PostgreSQL payload hash mismatch: $pgHash" }
+          if ($pgHash -ne 'd0d2a5f8eb5f001936cdb70a961da03664c53576656bb4b40ef831765bd900a7') { throw "PostgreSQL payload hash mismatch: $pgHash" }
           if ($vcHash -ne 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b') { throw "VC++ payload hash mismatch: $vcHash" }
 
       - name: Write owner credential verifier and optional legacy public key
@@ -88,6 +128,16 @@ jobs:
           VENDOR_RENEWAL_INSTRUCTIONS: ${{ secrets.VENDOR_RENEWAL_INSTRUCTIONS }}
         run: ./installer/build-installer.ps1
 
+      - name: Verify build manifest and checksums
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'release/customer/build-manifest.json')) { throw 'build-manifest.json was not produced.' }
+          if (-not (Test-Path 'release/customer/SHA256SUMS.txt')) { throw 'SHA256SUMS.txt was not produced.' }
+          $manifest = Get-Content 'release/customer/build-manifest.json' -Raw | ConvertFrom-Json
+          if ($manifest.installerVersion -ne '1.2.0') { throw 'Build manifest version mismatch.' }
+          if ($manifest.bundledDependencies.postgresql.version -ne '16.16') { throw 'Build manifest PostgreSQL version mismatch.' }
+          if ([string]::IsNullOrWhiteSpace($manifest.installer.sha256)) { throw 'Build manifest installer hash is missing.' }
+
       - name: Verify the artifact is a real installer and contains no vendor material
         shell: pwsh
         run: |
@@ -103,7 +153,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: AttendanceSystem-Installer
-          path: release/customer/AttendanceSystem-Setup-x64.exe
+          path: |
+            release/customer/AttendanceSystem-Setup-x64.exe
+            release/customer/build-manifest.json
+            release/customer/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Assemble customer package
@@ -120,7 +173,14 @@ jobs:
           Copy-Item 'LICENSE' $pkg
           Copy-Item 'THIRD-PARTY-NOTICES.md' $pkg
           Copy-Item 'release/customer/release-notes.txt' $pkg
+          Copy-Item 'release/customer/build-manifest.json' $pkg
           Copy-Item 'docs/known-limitations.md' $pkg
+          Copy-Item 'docs/h081-installation-guide.md' $pkg
+          Copy-Item 'docs/h081-upgrade-uninstall-guide.md' $pkg
+          Copy-Item 'docs/h081-dependency-inventory.md' $pkg
+          Copy-Item 'docs/h081-windows-acceptance-checklist.md' $pkg
+          Copy-Item 'docs/h081-physical-device-acceptance.md' $pkg
+          Copy-Item 'docs/h081-release-blockers.md' $pkg
           $hashes = Get-ChildItem $pkg -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           }

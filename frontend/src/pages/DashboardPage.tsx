@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlarmClock, ArrowDownRight, ArrowUpRight, CalendarDays, MonitorSmartphone, DoorOpen, Fingerprint, RadioTower, RefreshCw, Users } from 'lucide-react';
@@ -9,8 +9,10 @@ import { formatDateTime, formatTime, localDate, statusLabel } from '../lib/forma
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Kpi } from '../components/ui/Kpi';
+import { Modal } from '../components/ui/Modal';
 import { PageHeader } from '../components/ui/PageHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
+import { EmployeeAvatar, ProtectedImage } from '../components/ui/EmployeeAvatar';
 import { EmptyState, ErrorState, SectionTitle, Skeleton } from '../components/ui/primitives';
 import { useLicense } from '../features/license/hooks/useLicense';
 import type { Alarm, AttendanceDashboard, AttendanceLog, DeviceRow, Door, DoorEvent, Page } from '../lib/types';
@@ -35,12 +37,17 @@ export function DashboardPage() {
   });
   const alarms = useQuery({ queryKey: ['dash', 'alarms'], queryFn: async () => (await api.get<Page<Alarm>>('/door-events/alarms', { params: { acknowledged: false, page: 1, pageSize: 5 } })).data });
   const events = useQuery({ queryKey: ['dash', 'events'], queryFn: async () => (await api.get<Page<DoorEvent>>('/door-events', { params: { page: 1, pageSize: 8 } })).data });
+  const latestAttendance = useQuery({
+    queryKey: ['dash', 'latest-attendance', today],
+    queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { date: today, page: 1, pageSize: 1 } })).data
+  });
+  const [previewLog, setPreviewLog] = useState<AttendanceLog | null>(null);
   const license = useLicense();
 
   const hubState = useHub<unknown>('/ws/attendance', {
     PunchReceived: () => void queryClient.invalidateQueries({ queryKey: ['dash'] }),
     SummaryUpdated: () => void queryClient.invalidateQueries({ queryKey: ['dash'] })
-  });
+  }, () => void queryClient.invalidateQueries({ queryKey: ['dash'] }));
   useHub<unknown>('/ws/doors', {
     DoorEventReceived: () => void queryClient.invalidateQueries({ queryKey: ['dash'] }),
     AlarmRaised: () => void queryClient.invalidateQueries({ queryKey: ['dash'] })
@@ -90,6 +97,36 @@ export function DashboardPage() {
         <Kpi label="Realtime" value={hubState === 'connected' ? 'Live' : hubState === 'reconnecting' ? 'Reconnecting' : 'Offline'} hint="SignalR attendance stream" icon={<MonitorSmartphone size={18} />} tone={hubState === 'connected' ? 'green' : 'amber'} />
         <Kpi label="Last device sync" value={lastSync ? formatTime(lastSync) : '—'} hint={lastSync ? formatDateTime(lastSync) : 'No successful sync recorded'} icon={<RefreshCw size={18} />} loading={devices.isLoading} tone="blue" />
       </section>
+
+      <Card className="overflow-hidden">
+        <SectionTitle title="Latest attendance" action={<span className="text-xs text-slate-500">Most recent chronologically accepted punch today</span>} />
+        {latestAttendance.isLoading ? <div className="p-4"><Skeleton rows={2} /></div>
+          : latestAttendance.isError ? <div className="p-4"><ErrorState message={getErrorMessage(latestAttendance.error)} /></div>
+          : !latestAttendance.data?.items.length ? <EmptyState title="No attendance yet today" description="The latest accepted punch appears here automatically." />
+          : (() => {
+            const log = latestAttendance.data.items[0];
+            return (
+              <div className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center">
+                <EmployeeAvatar name={log.employeeName} code={log.employeeCode} photoUrl={log.employeeHasPhoto ? log.employeePhotoUrl : null}
+                  className="h-20 w-20 shrink-0 text-2xl" title="Open attendance photo preview" onClick={() => setPreviewLog(log)} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-lg font-semibold text-ink">{log.employeeName ?? 'Unmatched employee'}</h3>
+                    {log.attendanceStatus && <StatusBadge status={log.attendanceStatus} label={statusLabel(log.attendanceStatus)} />}
+                    <StatusBadge status={log.direction} label={directionLabel(log.direction)} />
+                  </div>
+                  <p className="text-sm text-slate-600">{log.employeeCode ?? 'No code'} · {log.departmentName ?? 'Unassigned department'}</p>
+                  <dl className="mt-2 grid gap-x-6 gap-y-1 text-xs text-slate-500 sm:grid-cols-2">
+                    <div><dt className="inline font-medium text-slate-600">Attendance time: </dt><dd className="inline">{formatDateTime(log.punchTime)}</dd></div>
+                    <div><dt className="inline font-medium text-slate-600">Verification: </dt><dd className="inline">{verificationLabel(log.verificationType)}</dd></div>
+                    <div><dt className="inline font-medium text-slate-600">Device: </dt><dd className="inline">{log.deviceName ?? 'Unknown device'}</dd></div>
+                    <div><dt className="inline font-medium text-slate-600">Status: </dt><dd className="inline">{log.attendanceStatus ? statusLabel(log.attendanceStatus) : 'Awaiting summary'}</dd></div>
+                  </dl>
+                </div>
+              </div>
+            );
+          })()}
+      </Card>
 
       <section className="grid gap-4 xl:grid-cols-[1.4fr_.9fr]">
         <Card>
@@ -151,7 +188,7 @@ export function DashboardPage() {
         </Card>
         <Card>
           <SectionTitle title="Recent punches" action={<Link to="/attendance" className="text-xs font-semibold text-accent">Attendance</Link>} />
-          <RecentPunches />
+          <RecentPunches onPreview={setPreviewLog} />
         </Card>
       </section>
 
@@ -200,23 +237,64 @@ export function DashboardPage() {
           <span className="ml-auto flex items-center gap-1"><ArrowDownRight size={13} />Timezone comes from server settings, not the browser.</span>
         </div>
       </Card>
+
+      <Modal open={Boolean(previewLog)} onClose={() => setPreviewLog(null)} title="Attendance photo preview" wide>
+        {previewLog && (
+          <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-start">
+            <div className="flex min-h-56 items-center justify-center rounded-xl bg-slate-100 p-3">
+              {previewLog.employeeHasPhoto && previewLog.employeePhotoUrl
+                ? <ProtectedImage src={previewLog.employeePhotoUrl} alt={previewLog.employeeName ?? 'Employee'} className="max-h-80 w-full rounded-lg object-contain" />
+                : <EmployeeAvatar name={previewLog.employeeName} code={previewLog.employeeCode} className="h-32 w-32 text-3xl" />}
+            </div>
+            <dl className="space-y-2 text-sm">
+              <div><dt className="text-xs text-slate-500">Employee</dt><dd className="font-medium text-ink">{previewLog.employeeName ?? 'Unmatched employee'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Employee code</dt><dd className="font-medium text-ink">{previewLog.employeeCode ?? '—'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Attendance time</dt><dd className="font-medium text-ink">{formatDateTime(previewLog.punchTime)}</dd></div>
+              <div><dt className="text-xs text-slate-500">Device</dt><dd className="font-medium text-ink">{previewLog.deviceName ?? 'Unknown device'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Verification method</dt><dd className="font-medium text-ink">{verificationLabel(previewLog.verificationType)}</dd></div>
+              <div><dt className="text-xs text-slate-500">Image source</dt><dd className="font-medium text-ink">Employee profile photo</dd></div>
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">No verified machine-captured attendance snapshot is available for this record. This is the employee profile photo, not a device snapshot.</p>
+            </dl>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
 
-function RecentPunches() {
-  const query = useQuery({ queryKey: ['dash', 'punches'], queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { page: 1, pageSize: 6 } })).data });
+function verificationLabel(value: string): string {
+  const labels: Record<string, string> = { face: 'Face', fingerprint: 'Fingerprint', card: 'Card', password: 'Password', pin: 'PIN', unknown: 'Unknown' };
+  return labels[value?.toLowerCase()] ?? value ?? 'Unknown';
+}
+
+function directionLabel(value: string): string {
+  const labels: Record<string, string> = { in: 'Check-in', out: 'Check-out', unknown: 'Unclassified' };
+  return labels[value?.toLowerCase()] ?? value ?? 'Unclassified';
+}
+
+function RecentPunches({ onPreview }: { onPreview: (log: AttendanceLog) => void }) {
+  const today = localDate();
+  const query = useQuery({
+    queryKey: ['dash', 'punches', today],
+    queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { date: today, page: 1, pageSize: 6 } })).data
+  });
   if (query.isLoading) return <Skeleton rows={4} />;
   if (query.isError) return <div className="p-4"><ErrorState message={getErrorMessage(query.error)} /></div>;
-  if (!query.data?.items.length) return <EmptyState title="No punches recorded" description="Ingestion appears once a device reports attendance." />;
+  if (!query.data?.items.length) return <EmptyState title="No punches recorded today" description="Ingestion appears once a device reports attendance." />;
   return (
     <ul className="divide-y divide-line">
       {query.data.items.map((log) => (
         <li key={log.id} className="flex items-center gap-3 px-4 py-2.5">
-          <Fingerprint size={15} className="text-slate-400" />
-          <div className="min-w-0 flex-1"><p className="truncate text-sm text-ink">{log.employeeName ?? log.employeeCode ?? 'Unmatched'}</p>
-            <p className="text-xs text-slate-500">{log.direction} · {log.verificationType} · {formatDateTime(log.punchTime)}</p></div>
-          <StatusBadge status={log.isProcessed ? 'processed' : 'pending'} label={log.isProcessed ? 'Processed' : 'Pending'} />
+          <EmployeeAvatar name={log.employeeName} code={log.employeeCode} photoUrl={log.employeeHasPhoto ? log.employeePhotoUrl : null}
+            className="h-9 w-9 text-xs" title="Open attendance photo preview" onClick={() => onPreview(log)} />
+          <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium text-ink">{log.employeeName ?? log.employeeCode ?? 'Unmatched'}</p>
+            <p className="truncate text-xs text-slate-500">{log.employeeCode ?? 'No code'} · {log.departmentName ?? 'Unassigned'}
+              {log.attendanceStatus ? ` · ${statusLabel(log.attendanceStatus)}` : ''}</p>
+            <p className="truncate text-xs text-slate-500">{formatDateTime(log.punchTime)} · {verificationLabel(log.verificationType)} · {log.deviceName ?? 'Unknown device'}</p></div>
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <StatusBadge status={log.direction} label={directionLabel(log.direction)} />
+            <StatusBadge status={log.isProcessed ? 'processed' : 'pending'} label={log.isProcessed ? 'Processed' : 'Pending'} />
+          </div>
         </li>
       ))}
     </ul>

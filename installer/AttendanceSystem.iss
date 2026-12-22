@@ -1,11 +1,11 @@
 ; Attendance System - offline Windows x64 installer (Inno Setup 6)
-; Customer installer: bundles the self-contained API/Worker/Setup, the SPA, PostgreSQL 16.10 x64 and the VC++ runtime.
+; Customer installer: bundles the self-contained API/Worker/Setup, the SPA, PostgreSQL 16.16 x64 and the VC++ runtime.
 ; It installs only the BCrypt verifier of the owner activation credential, never the plaintext credential.
 #define AppName "Attendance System"
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.0"
 #define AppPublisher "Attendance System"
 #define ApiPort "5000"
-#define PgVersion "16.10"
+#define PgVersion "16.16"
 
 [Setup]
 AppId={{9C1F0B44-6D2A-4D77-9F4B-2F0C1A6E8D31}
@@ -31,8 +31,8 @@ CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\Api\AttendanceSystem.Api.exe
 UninstallDisplayName={#AppName} {#AppVersion}
-VersionInfoVersion=1.1.0.0
-VersionInfoProductVersion=1.1.0.0
+VersionInfoVersion=1.2.0.0
+VersionInfoProductVersion=1.2.0.0
 VersionInfoDescription=Offline Windows x64 installer
 LicenseFile=..\LICENSE
 InfoBeforeFile=windows\BeforeInstall.txt
@@ -56,8 +56,8 @@ Name: "firewall"; Description: "Allow LAN browsers to reach the Attendance Syste
 Source: "..\publish\api\*"; DestDir: "{app}\Api"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\publish\worker\*"; DestDir: "{app}\Worker"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\publish\setup\*"; DestDir: "{app}\Setup"; Flags: recursesubdirs createallsubdirs ignoreversion
-; Offline PostgreSQL 16.10 x64 payload (trimmed official binaries) and Microsoft VC++ runtime.
-Source: "..\installer\postgres\postgresql-16.10-1-windows-x64-minimal.zip"; DestDir: "{app}\PostgreSQL"; DestName: "payload.zip"; Flags: ignoreversion
+; Offline PostgreSQL 16.16 x64 payload (trimmed official binaries) and Microsoft VC++ runtime.
+Source: "..\installer\postgres\postgresql-16.16-1-windows-x64-minimal.zip"; DestDir: "{app}\PostgreSQL"; DestName: "payload.zip"; Flags: ignoreversion
 Source: "..\installer\postgres\VC_redist.x64.exe"; DestDir: "{app}\Installers"; Flags: ignoreversion
 ; Installer helper scripts (no secrets are passed to them).
 Source: "..\installer\windows\Install-AttendanceSystem.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
@@ -68,6 +68,9 @@ Source: "..\publish\secrets\owner-credential.hash"; DestDir: "{commonappdata}\At
 ; Documentation and commercial terms.
 Source: "..\docs\hardware-compatibility.md"; DestDir: "{app}\Docs"; Flags: ignoreversion
 Source: "..\docs\known-limitations.md"; DestDir: "{app}\Docs"; Flags: ignoreversion
+Source: "..\docs\h081-installation-guide.md"; DestDir: "{app}\Docs"; Flags: ignoreversion
+Source: "..\docs\h081-upgrade-uninstall-guide.md"; DestDir: "{app}\Docs"; Flags: ignoreversion
+Source: "..\docs\h081-dependency-inventory.md"; DestDir: "{app}\Docs"; Flags: ignoreversion
 Source: "..\release\customer\release-notes.txt"; DestDir: "{app}\Docs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\LICENSE"; DestDir: "{app}\Docs"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}\Docs"; Flags: ignoreversion

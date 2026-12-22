@@ -11,8 +11,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="2.88.8" />
+    <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="2.88.8" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="2.88.8" />
     <ProjectReference Include="..\AttendanceSystem.Application\AttendanceSystem.Application.csproj" />
     <ProjectReference Include="..\AttendanceSystem.DAL\AttendanceSystem.DAL.csproj" />
+    <ProjectReference Include="..\AttendanceSystem.Realtime\AttendanceSystem.Realtime.csproj" />
     <PackageReference Include="BCrypt.Net-Next" Version="4.0.3" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.10" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.10">

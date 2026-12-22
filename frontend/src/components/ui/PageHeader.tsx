@@ -4,10 +4,10 @@ import { useLocation } from 'react-router-dom';
 const labels: Record<string, string> = {
   '/': 'Overview', '/live': 'Live monitoring', '/employees': 'Employees', '/departments': 'Departments',
   '/shifts': 'Shifts', '/attendance': 'Attendance', '/punch-policies': 'Punch policies',
-  '/holiday-calendars': 'Holiday calendars', '/devices': 'Devices', '/doors': 'Doors',
+  '/holiday-calendars': 'Holiday calendars', '/devices': 'Devices', '/device-control': 'Device control', '/doors': 'Doors',
   '/access-levels': 'Access levels', '/time-zones': 'Access time zones', '/overrides': 'Employee overrides',
   '/alarms': 'Security alarms', '/reports': 'Reports', '/audit': 'Audit logs', '/users': 'Users and roles',
-  '/settings': 'System settings', '/license': 'License', '/diagnostics': 'Diagnostics'
+  '/settings': 'System settings', '/license': 'License', '/diagnostics': 'Diagnostics', '/network-discovery': 'Network discovery'
 };
 
 export function Breadcrumbs() {

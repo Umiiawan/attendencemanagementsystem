@@ -2,13 +2,15 @@ using AttendanceSystem.Application.Abstractions;
 using AttendanceSystem.Application.Common;
 using AttendanceSystem.Application.DTOs.Attendance;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Time;
 using AttendanceSystem.Infrastructure.Persistence;
+using AttendanceSystem.Infrastructure.Time;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace AttendanceSystem.Infrastructure.Services;
 
-public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor, IAuditService audit, ILogger<AttendanceService> logger) : IAttendanceService
+public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor, IAuditService audit, IInstallationTimeZone timeZone, ILogger<AttendanceService> logger) : IAttendanceService
 {
     public async Task<PagedResult<AttendanceDailyDto>> GetDailyAsync(DateOnly date, Guid? departmentId, string? status, Guid? employeeId, int page, int pageSize, CancellationToken cancellationToken)
     {
@@ -86,9 +88,13 @@ public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor
         if (employeeId.HasValue) joined = joined.Where(x => x.e.Id == employeeId.Value);
         if (!string.IsNullOrWhiteSpace(status)) joined = joined.Where(x => EF.Functions.ILike(x.s.Status, status.Trim()));
         return joined.OrderBy(x => x.e.FullName).ThenBy(x => x.e.EmpCode)
-            .Select(x => new AttendanceDailyDto(x.s.Id, x.e.Id, x.e.EmpCode, x.e.FullName, x.e.DepartmentId, null,
+            .Select(x => new AttendanceDailyDto(
+                x.s.Id, x.e.Id, x.e.EmpCode, x.e.FullName, x.e.DepartmentId, null,
                 x.s.Date, x.s.FirstIn, x.s.LastOut, x.s.TotalWorkMinutes, x.s.TotalBreakMinutes,
-                x.s.LateMinutes, x.s.EarlyOutMinutes, x.s.OvertimeMinutes, x.s.Status));
+                x.s.LateMinutes, x.s.EarlyOutMinutes, x.s.OvertimeMinutes, x.s.Status,
+                x.e.PhotoStorageKey != null ? $"/api/v1/employees/{x.e.Id}/photo/{x.e.PhotoStorageKey}" : null,
+                x.e.PhotoStorageKey != null,
+                x.e.PhotoContentType));
     }
 
     private async Task<Dictionary<Guid, string>> DepartmentNamesAsync(IEnumerable<Guid?> ids, CancellationToken cancellationToken)
@@ -103,7 +109,7 @@ public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor
     public async Task<PagedResult<AttendanceLogDto>> GetLogsAsync(DateOnly? date, Guid? departmentId, string? status, Guid? employeeId, Guid? deviceId, int page, int pageSize, CancellationToken cancellationToken)
     {
         var query = db.AttendanceLogs.AsNoTracking().AsQueryable();
-        if (date.HasValue) { var from = date.Value.ToDateTime(TimeOnly.MinValue); var to = from.AddDays(1); query = query.Where(x => x.PunchTime >= from && x.PunchTime < to); }
+        if (date.HasValue) { var (from, to) = TimeZoneResolver.LocalDayWindow(await timeZone.GetAsync(cancellationToken), date.Value); query = query.Where(x => x.PunchTime >= from && x.PunchTime < to); }
         if (employeeId.HasValue) query = query.Where(x => x.EmployeeId == employeeId);
         if (deviceId.HasValue) query = query.Where(x => x.DeviceId == deviceId);
         if (departmentId.HasValue) query = query.Where(x => x.Employee != null && x.Employee.DepartmentId == departmentId);
@@ -111,8 +117,50 @@ public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor
         var total = await query.CountAsync(cancellationToken);
         var items = await query.OrderByDescending(x => x.PunchTime).Skip((page - 1) * pageSize).Take(pageSize)
             .Select(x => new AttendanceLogDto(x.Id, x.EmployeeId, x.Employee == null ? null : x.Employee.EmpCode, x.Employee == null ? null : x.Employee.FullName, x.DeviceId, x.DoorId, x.PunchTime, x.VerificationType, x.Direction, x.IsProcessed)).ToListAsync(cancellationToken);
-        return new(items, total, page, pageSize);
+
+        var employeeIds = items.Where(x => x.EmployeeId.HasValue).Select(x => x.EmployeeId!.Value).Distinct().ToArray();
+        var deviceIds = items.Where(x => x.DeviceId.HasValue).Select(x => x.DeviceId!.Value).Distinct().ToArray();
+        var employees = new Dictionary<Guid, LogEmployeeInfo>();
+        if (employeeIds.Length > 0)
+        {
+            employees = await db.Employees.AsNoTracking().Where(e => employeeIds.Contains(e.Id))
+                .Select(e => new LogEmployeeInfo(e.Id, e.Department != null ? e.Department.Name : null, e.PhotoStorageKey, e.PhotoContentType))
+                .ToDictionaryAsync(e => e.Id, cancellationToken);
+        }
+        var deviceNames = new Dictionary<Guid, string>();
+        if (deviceIds.Length > 0)
+        {
+            deviceNames = await db.Devices.AsNoTracking().Where(d => deviceIds.Contains(d.Id))
+                .Select(d => new { d.Id, d.Name })
+                .ToDictionaryAsync(d => d.Id, d => d.Name, cancellationToken);
+        }
+        var statuses = new Dictionary<Guid, string>();
+        if (date.HasValue && employeeIds.Length > 0)
+        {
+            statuses = await db.AttendanceSummaries.AsNoTracking()
+                .Where(s => s.Date == date.Value && employeeIds.Contains(s.EmployeeId))
+                .Select(s => new { s.EmployeeId, s.Status })
+                .ToDictionaryAsync(s => s.EmployeeId, s => s.Status, cancellationToken);
+        }
+        var enriched = items.Select(log =>
+        {
+            employees.TryGetValue(log.EmployeeId ?? Guid.Empty, out var employee);
+            deviceNames.TryGetValue(log.DeviceId ?? Guid.Empty, out var deviceName);
+            statuses.TryGetValue(log.EmployeeId ?? Guid.Empty, out var attendanceStatus);
+            return log with
+            {
+                DepartmentName = employee?.DepartmentName,
+                DeviceName = deviceName,
+                EmployeePhotoUrl = employee?.PhotoStorageKey is { Length: > 0 } key ? $"/api/v1/employees/{employee.Id}/photo/{key}" : null,
+                EmployeeHasPhoto = employee?.PhotoStorageKey is { Length: > 0 },
+                EmployeePhotoContentType = employee?.PhotoContentType,
+                AttendanceStatus = attendanceStatus
+            };
+        }).ToList();
+        return new(enriched, total, page, pageSize);
     }
+
+    private sealed record LogEmployeeInfo(Guid Id, string? DepartmentName, string? PhotoStorageKey, string? PhotoContentType);
     public async Task<int> RecomputeAsync(DateOnly from, DateOnly to, Guid? employeeId, CancellationToken cancellationToken)
     {
         if (to < from) throw new ArgumentOutOfRangeException(nameof(to), "To must be on or after From.");

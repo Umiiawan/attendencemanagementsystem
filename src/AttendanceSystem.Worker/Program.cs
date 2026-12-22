@@ -1,6 +1,7 @@
 using AttendanceSystem.Application;
 using AttendanceSystem.DAL;
 using AttendanceSystem.Infrastructure;
+using AttendanceSystem.Infrastructure.Realtime;
 using AttendanceSystem.Worker;
 using AttendanceSystem.Worker.Workers;
 using Microsoft.Extensions.Options;
@@ -12,6 +13,7 @@ builder.Services.AddSerilog((services,configuration)=>configuration.ReadFrom.Con
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddDal();
+builder.Services.AddSingleton<IDeviceRealtimeNotifier, NullDeviceRealtimeNotifier>();
 builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
 var connection=builder.Configuration.GetConnectionString("Default");
 if(string.IsNullOrWhiteSpace(connection))throw new InvalidOperationException("ConnectionStrings:Default must be configured for the worker.");
@@ -19,5 +21,6 @@ builder.Services.AddHostedService<DeviceSyncWorker>();
 builder.Services.AddHostedService<DailyFinalizerWorker>();
 builder.Services.AddHostedService<LicenseMonitorWorker>();
 builder.Services.AddHostedService<BackupWorker>();
+builder.Services.AddHostedService<SnapshotRetentionWorker>();
 builder.Services.AddHostedService<WorkerHeartbeatService>();
 await builder.Build().RunAsync();

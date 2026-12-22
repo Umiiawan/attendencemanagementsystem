@@ -1,167 +1,207 @@
-import { useState } from 'react';
-import { useAuthStore } from '../../lib/auth';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { RefreshCw, Radar, ShieldCheck } from 'lucide-react';
 import { getErrorMessage } from '../../lib/api';
+import { useAuthStore } from '../../lib/auth';
+import { formatDateTime } from '../../lib/format';
+import { useToast } from '../../components/ui/Toast';
+import { Button } from '../../components/ui/Button';
+import { Card } from '../../components/ui/Card';
+import { Input } from '../../components/ui/Input';
+import { PageHeader } from '../../components/ui/PageHeader';
+import { Checkbox } from '../../components/ui/forms';
+import { StatusBadge } from '../../components/ui/StatusBadge';
+import { EmptyState, ErrorState, SectionTitle, Skeleton } from '../../components/ui/primitives';
 import {
-  useNetworkInterfaces, useScanStatus, useScanResults,
-  useStartScan, useCancelScan, useDiagnose,
+  useNetworkInterfaces, useScanStatus, useScanResults, useStartScan, useCancelScan,
+  useDiscoverySettings, useSaveDiscoverySettings, useDiagnose
 } from './hooks/useNetworkDiscovery';
-import type { DiagnosisResult, NetworkCandidate } from './types';
+import type { DiagnosisResult, DiscoverySettings, NetworkCandidate } from './types';
+
+const defaultSettings: Omit<DiscoverySettings, 'updatedAt' | 'lastCompletedScanAt' | 'lastScanState' | 'lastScanResultCount'> = {
+  autoDiscoveryEnabled: true, scanOnStartup: true, scanOnNetworkChanges: true,
+  periodicDiscoveryEnabled: true, periodicIntervalSeconds: 60, authorizedInterfaceIds: []
+};
 
 export function NetworkDiscoveryPage() {
   const admin = useAuthStore((s) => s.hasRole('admin'));
+  const toast = useToast();
   const interfaces = useNetworkInterfaces();
   const status = useScanStatus();
   const results = useScanResults();
+  const settings = useDiscoverySettings();
+  const saveSettings = useSaveDiscoverySettings();
   const startScan = useStartScan();
   const cancelScan = useCancelScan();
   const diagnose = useDiagnose();
-
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [form, setForm] = useState(defaultSettings);
   const [deviceAddr, setDeviceAddr] = useState('');
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
 
-  const toggle = (id: string) => {
+  useEffect(() => {
+    if (!settings.data) return;
+    setForm({
+      autoDiscoveryEnabled: settings.data.autoDiscoveryEnabled,
+      scanOnStartup: settings.data.scanOnStartup,
+      scanOnNetworkChanges: settings.data.scanOnNetworkChanges,
+      periodicDiscoveryEnabled: settings.data.periodicDiscoveryEnabled,
+      periodicIntervalSeconds: settings.data.periodicIntervalSeconds,
+      authorizedInterfaceIds: settings.data.authorizedInterfaceIds
+    });
+  }, [settings.data]);
+
+  const selected = new Set(form.authorizedInterfaceIds);
+  const toggleInterface = (id: string) => {
     const next = new Set(selected);
     next.has(id) ? next.delete(id) : next.add(id);
-    setSelected(next);
+    setForm({ ...form, authorizedInterfaceIds: Array.from(next) });
   };
-
-  const handleScan = () => {
-    startScan.mutate(Array.from(selected), {
-      onError: (err) => alert(getErrorMessage(err)),
-    });
-  };
-
-  const handleDiagnose = () => {
-    const ifaceId = selected.size === 1 ? Array.from(selected)[0] : '';
-    if (!ifaceId) return;
-    diagnose.mutate(
-      { interfaceId: ifaceId, connectionType: 'auto', deviceAddress: deviceAddr || undefined },
-      {
-        onSuccess: setDiagnosis,
-        onError: (err) => { setDiagnosis(null); alert(getErrorMessage(err)); },
-      });
-  };
-
   const isScanning = status.data?.state === 'Scanning';
   const candidates = results.data ?? [];
+  const selectedLive = (interfaces.data ?? []).filter((ni) => selected.has(ni.id));
+
+  async function save() {
+    if (form.periodicIntervalSeconds < 10 || form.periodicIntervalSeconds > 3600) {
+      toast('Periodic discovery interval must be between 10 and 3600 seconds.', 'error');
+      return;
+    }
+    try {
+      await saveSettings.mutateAsync(form);
+      toast('Discovery settings saved');
+    } catch (error) {
+      toast(getErrorMessage(error), 'error');
+    }
+  }
+
+  function scan() {
+    if (!selectedLive.length) { toast('Select at least one authorized interface before scanning.', 'error'); return; }
+    startScan.mutate(selectedLive.map((ni) => ni.id), { onError: (err) => toast(getErrorMessage(err), 'error') });
+  }
+
+  function runDiagnose() {
+    if (selectedLive.length !== 1) { toast('Select exactly one interface to diagnose.', 'error'); return; }
+    diagnose.mutate({ interfaceId: selectedLive[0].id, connectionType: 'auto', deviceAddress: deviceAddr || undefined }, {
+      onSuccess: setDiagnosis, onError: (err) => { setDiagnosis(null); toast(getErrorMessage(err), 'error'); }
+    });
+  }
 
   return (
-    <div style={{ padding: '1rem', fontFamily: 'sans-serif' }}>
-      <h2>Device Discovery &amp; Network Diagnostics</h2>
+    <div className="space-y-5">
+      <PageHeader title="Device discovery" description="Automatic and manual discovery on authorized local network interfaces. No unknown device is registered or authenticated automatically."
+        actions={<Button variant="secondary" onClick={() => { void settings.refetch(); void status.refetch(); void results.refetch(); }}><RefreshCw size={15} />Refresh</Button>} />
 
-      {/* Interfaces */}
-      <section style={{ marginBottom: '1rem' }}>
-        <h3>Network Interfaces</h3>
-        {interfaces.isLoading ? <p>Loading…</p> : (
-          <div style={{ display: 'grid', gap: '0.5rem' }}>
-            {interfaces.data?.map((ni) => (
-              <label key={ni.id} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem', border: '1px solid #ddd', borderRadius: '4px' }}>
-                <input type="checkbox" checked={selected.has(ni.id)} onChange={() => toggle(ni.id)} disabled={!admin} />
-                <strong>{ni.name}</strong>
-                <span style={{ color: '#666', fontSize: '0.85rem' }}>
-                  {ni.ipv4Addresses.length > 0 ? ni.ipv4Addresses.join(', ') : 'No IP'}
-                </span>
-                <span style={{ fontSize: '0.75rem', color: ni.isActive ? '#22c55e' : '#999' }}>{ni.status}</span>
-              </label>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Actions */}
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
-        <button onClick={handleScan} disabled={!admin || isScanning || selected.size === 0}>
-          {isScanning ? 'Scanning…' : 'Scan Devices'}
-        </button>
-        {isScanning && (
-          <button onClick={() => cancelScan.mutate(undefined)} style={{ marginLeft: '0.5rem' }}>Cancel</button>
-        )}
-      </div>
-
-      {/* Status */}
-      {status.data && (
-        <div style={{ marginBottom: '1rem', padding: '0.75rem', border: '1px solid #ddd', borderRadius: '4px' }}>
-          <strong>Status:</strong> {status.data.state}
-          {isScanning && (
-            <div style={{ marginTop: '0.5rem', height: '4px', background: '#eee', borderRadius: '2px' }}>
-              <div style={{ height: '100%', width: `${Math.min(status.data.progress, 100)}%`, background: '#3b82f6', transition: 'width 0.3s' }} />
-            </div>
-          )}
-          <span style={{ marginLeft: '1rem', fontSize: '0.85rem', color: '#666' }}>{candidates.length} candidate(s)</span>
-        </div>
-      )}
-
-      {/* Diagnostics */}
-      <section style={{ marginBottom: '1rem' }}>
-        <h3>Network Diagnostics</h3>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <input
-            type="text"
-            value={deviceAddr}
-            onChange={(e) => setDeviceAddr(e.target.value)}
-            placeholder="Device IP (e.g. 192.168.1.201)"
-            style={{ flex: 1, padding: '0.4rem', border: '1px solid #ddd', borderRadius: '4px' }}
-          />
-          <button onClick={handleDiagnose} disabled={diagnose.isPending || selected.size !== 1}>Diagnose</button>
-        </div>
-
-        {diagnosis && (
-          <div style={{ marginTop: '0.75rem', padding: '0.75rem', border: '1px solid #ddd', borderRadius: '4px' }}>
-            <p style={{ color: diagnosis.status === 'OK' ? '#22c55e' : diagnosis.status === 'DifferentSubnet' ? '#f59e0b' : '#ef4444' }}>
-              {diagnosis.message}
-            </p>
-            {diagnosis.technicalDetails && (
-              <details>
-                <summary style={{ fontSize: '0.85rem', color: '#666', cursor: 'pointer' }}>Technical details</summary>
-                <pre style={{ fontSize: '0.8rem', whiteSpace: 'pre-wrap' }}>{diagnosis.technicalDetails}</pre>
-              </details>
-            )}
-            {diagnosis.recommendation && (
-              <div style={{ marginTop: '0.5rem', padding: '0.5rem', background: '#f0f9ff', borderRadius: '4px' }}>
-                <p><strong>Recommended IP:</strong> {diagnosis.recommendation.address}/{diagnosis.recommendation.prefixLength}</p>
-                <p style={{ fontSize: '0.85rem', color: '#666' }}>{diagnosis.recommendation.reason}</p>
-                {diagnosis.recommendation.warning && (
-                  <p style={{ fontSize: '0.8rem', color: '#f59e0b' }}>{diagnosis.recommendation.warning}</p>
-                )}
+      <div className="grid gap-4 xl:grid-cols-[1.15fr_.85fr]">
+        <Card>
+          <SectionTitle title="Automatic discovery policy" action={<span className="text-xs text-slate-500">{settings.data ? `Updated ${formatDateTime(settings.data.updatedAt)}` : ''}</span>} />
+          {settings.isLoading ? <div className="p-4"><Skeleton rows={5} /></div>
+            : settings.isError ? <div className="p-4"><ErrorState message={getErrorMessage(settings.error)} onRetry={() => void settings.refetch()} /></div>
+            : (
+              <div className="space-y-4 p-4">
+                <div className="flex flex-wrap gap-2">
+                  <StatusBadge status={settings.data?.lastScanState ?? 'Idle'} label={`Status: ${settings.data?.lastScanState ?? 'Idle'}`} />
+                  <StatusBadge status="info" label={`${settings.data?.lastScanResultCount ?? 0} candidates last scan`} />
+                  <StatusBadge status="info" label={settings.data?.lastCompletedScanAt ? `Last completed ${formatDateTime(settings.data.lastCompletedScanAt)}` : 'No completed scan yet'} />
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Checkbox label="Enable automatic discovery" checked={form.autoDiscoveryEnabled} onChange={(value) => setForm({ ...form, autoDiscoveryEnabled: value })} disabled={!admin} />
+                  <Checkbox label="Scan on application startup" checked={form.scanOnStartup} onChange={(value) => setForm({ ...form, scanOnStartup: value })} disabled={!admin || !form.autoDiscoveryEnabled} />
+                  <Checkbox label="Scan after network changes" checked={form.scanOnNetworkChanges} onChange={(value) => setForm({ ...form, scanOnNetworkChanges: value })} disabled={!admin || !form.autoDiscoveryEnabled} />
+                  <Checkbox label="Enable periodic discovery" checked={form.periodicDiscoveryEnabled} onChange={(value) => setForm({ ...form, periodicDiscoveryEnabled: value })} disabled={!admin || !form.autoDiscoveryEnabled} />
+                </div>
+                <Input label="Periodic interval (seconds)" type="number" min={10} max={3600} value={form.periodicIntervalSeconds}
+                  onChange={(event) => setForm({ ...form, periodicIntervalSeconds: Number(event.target.value) })} disabled={!admin || !form.periodicDiscoveryEnabled}
+                  hint="Safe bounds: 10–3600 seconds. Network-change scans are debounced by 3 seconds." />
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  Automatic discovery only scans interfaces selected below. All local scanning is bounded to at most 256 unique targets and 16 concurrent probes per scan. Manual scans use the same coordinator and never overlap an active scan.
+                </div>
+                <div className="flex justify-end"><Button onClick={() => void save()} loading={saveSettings.isPending} disabled={!admin}>Save discovery settings</Button></div>
               </div>
             )}
-          </div>
-        )}
-      </section>
+        </Card>
 
-      {/* Results */}
-      <section>
-        <h3>Discovered Candidates</h3>
-        {candidates.length === 0 ? (
-          <p style={{ color: '#666', fontSize: '0.9rem' }}>
-            {isScanning ? 'Scan in progress…' : 'No candidates found. Run a scan to discover unverified network candidates.'}
-          </p>
-        ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
-            <thead>
-              <tr>
-                <th style={{ textAlign: 'left', padding: '0.5rem', borderBottom: '1px solid #ddd' }}>IP</th>
-                <th style={{ textAlign: 'left', padding: '0.5rem', borderBottom: '1px solid #ddd' }}>Port</th>
-                <th style={{ textAlign: 'left', padding: '0.5rem', borderBottom: '1px solid #ddd' }}>Protocol</th>
-                <th style={{ textAlign: 'left', padding: '0.5rem', borderBottom: '1px solid #ddd' }}>Interface</th>
-                <th style={{ textAlign: 'left', padding: '0.5rem', borderBottom: '1px solid #ddd' }}>Type</th>
-              </tr>
-            </thead>
-            <tbody>
-              {candidates.map((c: NetworkCandidate, i: number) => (
-                <tr key={i} style={{ borderBottom: '1px solid #eee' }}>
-                  <td style={{ padding: '0.5rem' }}>{c.address}</td>
-                  <td style={{ padding: '0.5rem' }}>{c.port}</td>
-                  <td style={{ padding: '0.5rem' }}>{c.protocol}</td>
-                  <td style={{ padding: '0.5rem' }}>{c.interface?.name ?? '—'}</td>
-                  <td style={{ padding: '0.5rem' }}>{c.type}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
+        <Card>
+          <SectionTitle title="Authorized interfaces" />
+          {interfaces.isLoading ? <div className="p-4"><Skeleton rows={3} /></div>
+            : interfaces.isError ? <div className="p-4"><ErrorState message={getErrorMessage(interfaces.error)} onRetry={() => void interfaces.refetch()} /></div>
+            : !interfaces.data?.length ? <EmptyState title="No active network interfaces" />
+            : (
+              <div className="space-y-2 p-4">
+                {interfaces.data.map((ni) => (
+                  <div key={ni.id} className="flex items-center gap-3 rounded-xl border border-line p-3">
+                    <Checkbox label={ni.name} checked={selected.has(ni.id)} onChange={() => toggleInterface(ni.id)} disabled={!admin} />
+                    <span className="ml-auto text-xs text-slate-500">{ni.ipv4Addresses.length ? ni.ipv4Addresses.join(', ') : 'No IPv4'} · {ni.status}</span>
+                  </div>
+                ))}
+                <p className="text-xs text-slate-500">Interface authorization is explicit. Unchecked interfaces are excluded from automatic and manual scans from this page.</p>
+              </div>
+            )}
+        </Card>
+      </div>
+
+      <Card>
+        <SectionTitle title="Discovery scan" action={<span className="text-xs text-slate-500">{isScanning ? 'Scanning is in progress' : `${candidates.length} candidate(s)`}</span>} />
+        <div className="space-y-4 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={scan} disabled={!admin || isScanning || selectedLive.length === 0}><Radar size={15} />{isScanning ? 'Scanning…' : 'Scan devices'}</Button>
+            {isScanning && <Button variant="secondary" loading={cancelScan.isPending} onClick={() => cancelScan.mutate(undefined)}>Cancel scan</Button>}
+            <span className="text-xs text-slate-500">Selected interfaces: {selectedLive.length}</span>
+          </div>
+          {status.data && (
+            <div className="rounded-xl border border-line p-3">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <StatusBadge status={status.data.state} label={status.data.state} />
+                <span className="text-slate-600">Progress {status.data.progress}%</span>
+                {settings.data?.lastCompletedScanAt && <span className="text-xs text-slate-500">Last completed {formatDateTime(settings.data.lastCompletedScanAt)}</span>}
+              </div>
+              {(isScanning || status.data.state === 'Completed') && <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-accent transition-all" style={{ width: `${Math.min(status.data.progress, 100)}%` }} /></div>}
+            </div>
+          )}
+          {!candidates.length ? <EmptyState title="No discovered candidates" description={isScanning ? 'Scan in progress…' : 'Run a scan on authorized interfaces to look for local network candidates.'} />
+            : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-sm">
+                  <thead className="border-b border-line text-xs uppercase tracking-wide text-slate-500">
+                    <tr><th className="px-2 py-2">Address</th><th className="px-2 py-2">Port</th><th className="px-2 py-2">Protocol</th><th className="px-2 py-2">Interface</th><th className="px-2 py-2">Classification</th><th className="px-2 py-2" /></tr>
+                  </thead>
+                  <tbody>
+                    {candidates.map((c: NetworkCandidate) => (
+                      <tr key={`${c.address}:${c.port}:${c.protocol}`} className="border-b border-line/70">
+                        <td className="px-2 py-2 font-medium text-ink">{c.address}</td>
+                        <td className="px-2 py-2">{c.port ?? '—'}</td>
+                        <td className="px-2 py-2">{c.protocol ?? '—'}</td>
+                        <td className="px-2 py-2">{c.interface?.name ?? '—'}</td>
+                        <td className="px-2 py-2"><StatusBadge status={c.type === 'UnverifiedBiometricCandidate' ? 'warning' : 'info'} label={c.type === 'UnverifiedBiometricCandidate' ? 'Biometric candidate — verify' : 'Unverified network candidate'} /></td>
+                        <td className="px-2 py-2 text-right">
+                          {c.type === 'UnverifiedBiometricCandidate' && c.protocol
+                            ? <Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.port ?? ''}&protocol=${encodeURIComponent(c.protocol)}`} className="text-xs font-semibold text-accent">Register device</Link>
+                            : <span className="text-xs text-slate-400">Open port only — not verified</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+        </div>
+      </Card>
+
+      <Card>
+        <SectionTitle title="Network diagnostics" />
+        <div className="space-y-3 p-4">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-64 flex-1"><Input label="Device IP" value={deviceAddr} onChange={(event) => setDeviceAddr(event.target.value)} placeholder="192.168.1.201" /></div>
+            <Button variant="secondary" loading={diagnose.isPending} onClick={runDiagnose} disabled={selectedLive.length !== 1}><ShieldCheck size={15} />Diagnose</Button>
+          </div>
+          {diagnosis && (
+            <div className="rounded-xl border border-line p-3 text-sm">
+              <StatusBadge status={diagnosis.status === 'OK' ? 'healthy' : diagnosis.status === 'DifferentSubnet' ? 'warning' : 'error'} label={diagnosis.status} />
+              <p className="mt-2 text-slate-700">{diagnosis.message}</p>
+              {diagnosis.technicalDetails && <details className="mt-2"><summary className="cursor-pointer text-xs text-slate-500">Technical details</summary><pre className="mt-2 whitespace-pre-wrap text-xs">{diagnosis.technicalDetails}</pre></details>}
+              {diagnosis.recommendation && <p className="mt-2 text-xs text-slate-600">Recommended IP: <strong>{diagnosis.recommendation.address}/{diagnosis.recommendation.prefixLength}</strong> — {diagnosis.recommendation.reason}</p>}
+            </div>
+          )}
+        </div>
+      </Card>
     </div>
   );
 }

@@ -13,7 +13,8 @@ import { DataTable, Pagination, Toolbar, type Column } from '../../components/ui
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmployeeDrawer } from './components/EmployeeDrawer';
-import { useAccessLevels, useEmployees, type EmployeeInput } from './hooks/useEmployees';
+import { EmployeeAvatar } from '../../components/ui/EmployeeAvatar';
+import { removeEmployeePhoto, uploadEmployeePhoto, useAccessLevels, useEmployees, type EmployeeInput } from './hooks/useEmployees';
 import type { Department, Page, PunchPolicy, Shift } from '../../lib/types';
 import type { EmployeeDto } from './types';
 
@@ -34,6 +35,9 @@ export function EmployeesPage() {
   const [empCode, setEmpCode] = useState('');
   const [error, setError] = useState('');
   const [deactivating, setDeactivating] = useState<EmployeeDto | null>(null);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
 
   const employees = useEmployees(page, search, status);
   const levels = useAccessLevels();
@@ -47,28 +51,57 @@ export function EmployeesPage() {
     if (refreshed) setSelected(refreshed);
   }, [employees.data, selected]);
 
-  function startCreate() { setEditing(null); setEmpCode(''); setForm(empty); setError(''); setOpen(true); }
+  useEffect(() => {
+    if (!photoFile) { setPreviewUrl(null); return; }
+    const url = URL.createObjectURL(photoFile);
+    setPreviewUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [photoFile]);
+
+  function startCreate() { setEditing(null); setEmpCode(''); setForm(empty); setPhotoFile(null); setError(''); setOpen(true); }
   function startEdit(employee: EmployeeDto) {
     setEditing(employee);
     setEmpCode(employee.empCode);
     setForm({ fullName: employee.fullName, accessLevelId: employee.accessLevelId, departmentId: employee.departmentId, shiftId: employee.shiftId, punchPolicyId: employee.punchPolicyId });
-    setError(''); setOpen(true);
+    setPhotoFile(null); setError(''); setOpen(true);
+  }
+  function selectPhoto(file: File | null) {
+    if (file && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { setError('Choose a JPEG, PNG or WebP image.'); return; }
+    if (file && file.size > 5 * 1024 * 1024) { setError('Photo must be 5 MB or smaller.'); return; }
+    setError(''); setPhotoFile(file);
   }
   async function submit() {
     setError('');
     try {
-      if (editing) await employees.update.mutateAsync({ id: editing.id, input: form });
-      else await employees.create.mutateAsync({ ...form, empCode: empCode.trim() });
+      const saved = editing
+        ? await employees.update.mutateAsync({ id: editing.id, input: form })
+        : await employees.create.mutateAsync({ ...form, empCode: empCode.trim() });
+      if (photoFile) await uploadEmployeePhoto(saved.id, photoFile);
+      await queryClient.invalidateQueries({ queryKey: ['employees'] });
       toast(editing ? 'Employee updated' : 'Employee created');
       setOpen(false);
     } catch (mutationError) {
       setError(getErrorMessage(mutationError));
     }
   }
+  async function clearPhoto() {
+    if (!editing) return;
+    setPhotoBusy(true); setError('');
+    try {
+      await removeEmployeePhoto(editing.id);
+      setEditing({ ...editing, hasPhoto: false, photoUrl: null, photoContentType: null });
+      setPhotoFile(null);
+      await queryClient.invalidateQueries({ queryKey: ['employees'] });
+      toast('Employee photo removed');
+    } catch (mutationError) {
+      setError(getErrorMessage(mutationError));
+    } finally { setPhotoBusy(false); }
+  }
 
   const columns: Column<EmployeeDto>[] = [
     { key: 'name', header: 'Employee', render: (row) => <button className="text-left" onClick={() => setSelected(row)}>
-      <span className="block font-medium text-ink hover:text-accent">{row.fullName}</span><span className="text-xs text-slate-500">{row.empCode}</span></button> },
+      <span className="flex items-center gap-3"><EmployeeAvatar name={row.fullName} code={row.empCode} photoUrl={row.hasPhoto ? row.photoUrl : null} className="h-9 w-9 text-xs" />
+        <span><span className="block font-medium text-ink hover:text-accent">{row.fullName}</span><span className="text-xs text-slate-500">{row.empCode}</span></span></span></button> },
     { key: 'department', header: 'Department', render: (row) => row.departmentName ?? <span className="text-slate-400">Unassigned</span> },
     { key: 'shift', header: 'Shift', render: (row) => row.shiftName ?? <span className="text-slate-400">None</span> },
     { key: 'access', header: 'Access level', render: (row) => row.accessLevelName ?? <span className="text-slate-400">None</span> },
@@ -114,6 +147,17 @@ export function EmployeesPage() {
             <Select label="Punch policy" value={form.punchPolicyId ?? ''} onChange={(event) => setForm({ ...form, punchPolicyId: event.target.value || null })}>
               <option value="">Inherit department / global</option>{(policies.data ?? []).map((policy) => <option key={policy.id} value={policy.id}>{policy.name}</option>)}
             </Select>
+          </div>
+          <div className="flex items-center gap-4 rounded-xl border border-line p-3">
+            {previewUrl
+              ? <img src={previewUrl} alt="Selected employee photo" className="h-20 w-20 rounded-full object-cover" />
+              : <EmployeeAvatar name={form.fullName} code={empCode} photoUrl={editing?.hasPhoto ? editing.photoUrl : null} className="h-20 w-20 text-lg" />}
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-ink">Employee photo</p>
+              <p className="text-xs text-slate-500">Optional staff ID portrait (JPEG, PNG or WebP, up to 5 MB). Used for identification beside attendance.</p>
+              <input type="file" accept="image/jpeg,image/png,image/webp" className="mt-2 block text-xs" onChange={(event) => selectPhoto(event.target.files?.[0] ?? null)} />
+              {editing?.hasPhoto && <Button type="button" variant="secondary" className="mt-2 px-2.5 py-1.5 text-xs" loading={photoBusy} onClick={() => void clearPhoto()}>Remove photo</Button>}
+            </div>
           </div>
           {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
           <div className="flex justify-end gap-2"><Button type="button" variant="secondary" onClick={() => setOpen(false)}>Cancel</Button>

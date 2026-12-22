@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plug, Plus, RadioTower, RefreshCw, Users } from 'lucide-react';
 import { api, getErrorMessage } from '../../lib/api';
@@ -45,6 +45,16 @@ export function DevicesPage() {
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState<DeviceRow | null>(null);
   const [deleting, setDeleting] = useState<DeviceRow | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ip = params.get('ip');
+    if (!ip) return;
+    setEditing(null);
+    setForm({ ...emptyForm, ipAddress: ip, port: Number(params.get('port')) || 80, protocol: params.get('protocol') || 'http' });
+    setError('');
+    setOpen(true);
+  }, []);
 
   const devices = useQuery({
     queryKey: ['devices', page, search, status],

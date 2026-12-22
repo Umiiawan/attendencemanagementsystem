@@ -155,7 +155,7 @@ public sealed class PunchProcessor(
             var inserted = await db.Database.SqlQuery<Guid>($"""
                 INSERT INTO attendance_logs (id, employee_id, device_id, door_id, punch_time, verification_type, direction, is_processed, raw_payload, event_key, created_at)
                 VALUES ({logId}, {employeeId}, {deviceId}, {punch.DoorId}, {punchTime}, {verification},
-                        {direction ?? "unknown"}, false, {punch.RawPayload}, {eventKey}, now())
+                        {direction ?? "unknown"}, false, CAST({punch.RawPayload} AS jsonb), {eventKey}, now())
                 ON CONFLICT (device_id, event_key) WHERE event_key IS NOT NULL DO NOTHING
                 RETURNING id
                 """).ToListAsync(cancellationToken);
@@ -182,7 +182,7 @@ public sealed class PunchProcessor(
             var inserted = await db.Database.SqlQuery<Guid>($"""
                 INSERT INTO unmatched_device_events (id, device_id, event_key, employee_code, punch_time, verification_type, direction, door_id, raw_payload, received_at)
                 VALUES ({Guid.NewGuid()}, {deviceId}, {eventKey}, {code}, {punch.PunchTime.ToUniversalTime()},
-                        {punch.VerificationType}, {direction ?? "unknown"}, {punch.DoorId}, {punch.RawPayload}, now())
+                        {punch.VerificationType}, {direction ?? "unknown"}, {punch.DoorId}, CAST({punch.RawPayload} AS jsonb), now())
                 ON CONFLICT (device_id, event_key) DO NOTHING
                 RETURNING id
                 """).ToListAsync(cancellationToken);
