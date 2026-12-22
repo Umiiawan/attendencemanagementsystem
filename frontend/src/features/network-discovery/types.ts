@@ -1,0 +1,50 @@
+export interface NetworkInterfaceInfo {
+  id: string;
+  name: string;
+  description: string;
+  status: string;
+  isEthernet: boolean;
+  isWifi: boolean;
+  isActive: boolean;
+  ipv4Addresses: string[];
+  ipv4SubnetMasks: string[];
+  ipv4PrefixLengths: number[];
+  gateways: string[];
+}
+
+export interface NetworkCandidate {
+  address: string;
+  port: number | null;
+  protocol: string | null;
+  interface: NetworkInterfaceInfo;
+  timestamp: string;
+  type: string;
+  unverifiedManufacturer: string | null;
+}
+
+export interface DiscoveryScanStatus {
+  state: string;
+  progress: number;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface DiagnosisResult {
+  status: string;
+  message: string | null;
+  technicalDetails: string | null;
+  recommendation: {
+    address: string;
+    prefixLength: number;
+    reason: string;
+    conflictChecked: boolean;
+    warning: string | null;
+  } | null;
+}
+
+export interface DiagnosisRequest {
+  interfaceId: string;
+  connectionType: string;
+  deviceAddress?: string;
+  devicePrefixLength?: number;
+}
