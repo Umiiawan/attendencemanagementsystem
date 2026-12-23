@@ -473,6 +473,13 @@ try {
         $failureText = Get-Content -LiteralPath $failureLog -Raw
         if ($failureText -notmatch '\[pre-upgrade-backup\] ERROR') { throw 'The pre-upgrade backup failure was not reported by the installer.' }
         if ($failureText -match 'Stage started: database-migrations') { throw 'Database migrations started after a pre-upgrade backup failure.' }
+        if ($failureText -notmatch 'The pre-upgrade backup path is not a directory') {
+            throw 'Installer did not explicitly reject the invalid backup path.'
+        }
+        if ($failureText -match 'pre-upgrade-pg-dump') {
+            throw 'Database backup was attempted after an invalid backup path was detected.'
+        }
+        Record 'backup-failure-rejects-invalid-path' PASS
         Record 'backup-failure-blocks-migrations' PASS
     } finally {
         Write-Host '[START] Restore pre-upgrade backup directory'

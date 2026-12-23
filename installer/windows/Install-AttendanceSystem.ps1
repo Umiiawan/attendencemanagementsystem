@@ -696,7 +696,29 @@ try {
     if ($dbExists -eq '1') {
         Set-Stage 'pre-upgrade-backup'
         $preUpgradeDir = Join-Path $BackupsDir 'pre-upgrade'
-        New-Item -ItemType Directory -Force -Path $preUpgradeDir | Out-Null
+
+        # Reject invalid backup paths before modifying their permissions.
+        if (Test-Path -LiteralPath $preUpgradeDir -ErrorAction Stop) {
+            $backupItem = Get-Item -LiteralPath $preUpgradeDir -Force -ErrorAction Stop
+
+            if ($backupItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw 'The pre-upgrade backup path is a reparse point. No migrations were applied.'
+            }
+
+            if (-not $backupItem.PSIsContainer) {
+                throw 'The pre-upgrade backup path is not a directory. No migrations were applied.'
+            }
+        } else {
+            New-Item -ItemType Directory -Path $preUpgradeDir -ErrorAction Stop | Out-Null
+        }
+
+        $backupItem = Get-Item -LiteralPath $preUpgradeDir -Force -ErrorAction Stop
+
+        if (-not $backupItem.PSIsContainer -or
+            ($backupItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+            throw 'The pre-upgrade backup directory is invalid. No migrations were applied.'
+        }
+
         Protect-Path $preUpgradeDir $true
         $previousVersion = if ($script:State.ContainsKey('version') -and -not [string]::IsNullOrWhiteSpace([string]$script:State['version'])) { [string]$script:State['version'] } else { 'unknown' }
         $safePrevious = ($previousVersion -replace '[^A-Za-z0-9_.-]', '-')
