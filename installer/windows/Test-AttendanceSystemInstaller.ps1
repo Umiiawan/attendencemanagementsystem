@@ -475,8 +475,44 @@ try {
         if ($failureText -match 'Stage started: database-migrations') { throw 'Database migrations started after a pre-upgrade backup failure.' }
         Record 'backup-failure-blocks-migrations' PASS
     } finally {
-        Remove-Item -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue
-        Move-Item -LiteralPath $savedBackupDir -Destination $backupDir -Force
+        Write-Host '[START] Restore pre-upgrade backup directory'
+
+        if (-not [System.IO.Directory]::Exists($savedBackupDir)) {
+            throw "Saved backup directory is missing: $savedBackupDir"
+        }
+
+        if (Test-Path -LiteralPath $backupDir -ErrorAction Stop) {
+            $obstruction = Get-Item -LiteralPath $backupDir -Force -ErrorAction Stop
+
+            if ($obstruction.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "Unexpected reparse point at $backupDir. Original backups retained at $savedBackupDir"
+            }
+
+            if ($obstruction.PSIsContainer) {
+                throw "Unexpected directory at $backupDir. Original backups retained at $savedBackupDir"
+            }
+
+            $marker = [System.IO.File]::ReadAllText($backupDir).Trim()
+
+            if ($marker -ne 'acceptance backup failure') {
+                throw "Unexpected file at $backupDir. Original backups retained at $savedBackupDir"
+            }
+
+            [System.IO.File]::Delete($backupDir)
+        }
+
+        if (Test-Path -LiteralPath $backupDir -ErrorAction Stop) {
+            throw "Backup path remains occupied. Original backups retained at $savedBackupDir"
+        }
+
+        [System.IO.Directory]::Move($savedBackupDir, $backupDir)
+
+        if (-not [System.IO.Directory]::Exists($backupDir)) {
+            throw 'Pre-upgrade backup directory restoration failed.'
+        }
+
+        Assert-PreUpgradeBackup
+        Record 'backup-failure-cleanup-restored' PASS
     }
 
     # Controlled interrupted-configuration recovery: preserve the protected database password/state but remove the
