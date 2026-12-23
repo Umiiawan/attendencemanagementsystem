@@ -19,6 +19,8 @@ $ProgressPreference = 'SilentlyContinue'
 $script:Stage = 'startup'
 $script:Secrets = New-Object System.Collections.Generic.List[string]
 $script:State = @{}
+$preUpgradeDumpPath = $null
+$preUpgradeManifestPath = $null
 
 $AppDir = [System.IO.Path]::GetFullPath($AppDir)
 $DataDir = [System.IO.Path]::GetFullPath($DataDir)
@@ -417,6 +419,9 @@ function New-DiagnosticBundle([string]$Message, [string]$Line, [string]$ErrorTyp
 }
 
 try {
+    $integrityHelper = Join-Path $PSScriptRoot 'InstallerIntegrity.ps1'
+    if (-not (Test-Path -LiteralPath $integrityHelper -PathType Leaf)) { throw "Installer integrity helper is missing: $integrityHelper" }
+    . $integrityHelper
     Protect-Path $DataDir $true
     foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, $PhotoDir, $SnapshotDir)) { Protect-Path $dir $true }
     [System.IO.File]::WriteAllText($InstallLog, '', [System.Text.UTF8Encoding]::new($false))
@@ -719,14 +724,16 @@ try {
             database = $databaseName
             dumpFile = $dumpName
             dumpBytes = (Get-Item -LiteralPath $dumpPath).Length
-            dumpSha256 = (Get-FileHash -LiteralPath $dumpPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            dumpSha256 = (Get-Sha256 -Path $dumpPath)
             employeePhotoFiles = $photoCount
             attendanceSnapshotFiles = $snapshotCount
             photoDirectory = $PhotoDir
             snapshotDirectory = $SnapshotDir
             note = 'Database backup verified with pg_restore --list before migrations. Photo and snapshot files remain in place and are included in the retained ProgramData directory.'
         }
-        Write-ProtectedText (Join-Path $preUpgradeDir 'pre-upgrade-manifest.json') ($manifest | ConvertTo-Json -Depth 6)
+        $preUpgradeManifestPath = Join-Path $preUpgradeDir 'pre-upgrade-manifest.json'
+        Write-ProtectedText $preUpgradeManifestPath ($manifest | ConvertTo-Json -Depth 6)
+        $preUpgradeDumpPath = $dumpPath
         $script:State['lastPreUpgradeBackup'] = $dumpPath
         Save-State
         Write-InstallLog "Verified pre-upgrade backup: $dumpPath"
@@ -813,6 +820,11 @@ try {
     Complete-Stage 'write-configuration'
 
     Set-Stage 'database-migrations'
+    if ($null -ne $preUpgradeManifestPath) {
+        $savedManifest = Read-JsonFile $preUpgradeManifestPath 'Pre-upgrade backup manifest'
+        Assert-PreUpgradeBackupIntegrity -DumpPath ([string]$preUpgradeDumpPath) -Manifest $savedManifest
+        Write-InstallLog "Re-verified pre-upgrade backup before migrations: $preUpgradeDumpPath"
+    }
     $env:ConnectionStrings__Default = $connectionString
     try {
         Invoke-SetupTool 'migrate' 'database-migrate'

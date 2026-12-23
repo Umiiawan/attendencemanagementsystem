@@ -17,7 +17,7 @@ try {
   $vcRedist = Join-Path $root 'installer\postgres\VC_redist.x64.exe'
   if (-not (Test-Path $pgZip)) { throw "Bundled PostgreSQL payload not found: $pgZip" }
   if (-not (Test-Path $vcRedist)) { throw "Bundled VC++ runtime not found: $vcRedist" }
-  foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1')) {
+  foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\InstallerIntegrity.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1')) {
     if (-not (Test-Path $script)) { throw "Installer helper script is missing: $script" }
   }
   Add-Type -AssemblyName System.IO.Compression.FileSystem

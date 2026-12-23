@@ -88,7 +88,7 @@ jobs:
       - name: Validate installer PowerShell syntax and H08.1 policies
         shell: pwsh
         run: |
-          foreach ($file in @('installer/windows/Install-AttendanceSystem.ps1','installer/windows/Test-AttendanceSystemInstaller.ps1','installer/windows/Uninstall-AttendanceSystem.ps1','installer/windows/Prepare-AttendanceSystem.ps1','installer/build-installer.ps1')) {
+          foreach ($file in @('installer/windows/Install-AttendanceSystem.ps1','installer/windows/InstallerIntegrity.ps1','installer/windows/Test-InstallerIntegrity.ps1','installer/windows/Test-AttendanceSystemInstaller.ps1','installer/windows/Uninstall-AttendanceSystem.ps1','installer/windows/Prepare-AttendanceSystem.ps1','installer/build-installer.ps1')) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$errors) | Out-Null
@@ -98,6 +98,19 @@ jobs:
           foreach ($required in @('pre-upgrade-backup','pg_restore.exe','employee_photos','attendance_snapshots','127.0.0.1','OpenFirewall')) {
             if ($installer -notmatch [regex]::Escape($required)) { throw "Installer helper is missing expected H08.1 behavior: $required" }
           }
+          if ($installer -match 'Get-FileHash') { throw 'Installer helper must not depend on Get-FileHash.' }
+
+      - name: Verify installer SHA-256 helper (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/windows/Test-InstallerIntegrity.ps1
+
+      - name: Verify installer SHA-256 helper (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/windows/Test-InstallerIntegrity.ps1
 
       - name: Verify offline PostgreSQL and VC++ payload hashes
         shell: pwsh

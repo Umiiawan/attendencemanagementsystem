@@ -12,7 +12,8 @@ The installer is designed to detect an existing installation. Before applying mi
 
    The backup is made with the bundled `pg_dump.exe` in custom format and verified with `pg_restore.exe --list`.
    A matching `pre-upgrade-manifest.json` records the SHA-256, byte count, database name, previous installer version
-   and photo/snapshot file counts. If backup creation or verification fails, migration stops.
+   and photo/snapshot file counts. The manifest and dump are revalidated before migrations. If backup creation or
+   verification fails, migration stops without changing the database.
 4. Preserves the database, employee photos, attendance snapshots, device configuration, license/activation state,
    notification/synchronization data, settings, logs and existing backups.
 5. Applies EF Core migrations without resetting the database and restarts services.
@@ -21,6 +22,12 @@ The installer is designed to detect an existing installation. Before applying mi
 
 Same-version repair/upgrade is exercised by the Windows acceptance workflow. **Cross-version upgrade from an actual
 previously shipped installer remains a release gate** and must be tested with that installer artifact.
+
+**Binary rollback limitation:** Inno Setup replaces the application files before it starts the installer helper, and
+the installer does not keep a copy of the previous binaries. If the helper fails before migrations (for example
+during pre-upgrade backup verification), the database, secrets, employee photos, snapshots and backups remain intact,
+but the old application binaries are no longer available for automatic rollback. Run the last known-good installer
+again to restore them; the installer itself cannot roll back binaries.
 
 ## Recovery procedure if an upgrade fails
 

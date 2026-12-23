@@ -15,6 +15,7 @@ $script:Results = New-Object System.Collections.Generic.List[object]
 $script:Token = $null
 $script:AdminUser = 'acceptance-admin'
 $script:AdminPassword = 'Acc-' + [Guid]::NewGuid().ToString('N') + '!aA1'
+. (Join-Path $PSScriptRoot 'InstallerIntegrity.ps1')
 
 function Record([string]$Name, [string]$Status, [string]$Detail = '') {
     $script:Results.Add([pscustomobject]@{ name = $Name; status = $Status; detail = $Detail; at = (Get-Date).ToString('o') })
@@ -223,10 +224,11 @@ function Assert-PreUpgradeBackup {
     Record 'pre-upgrade-backup' PASS $manifest.dumpFile
 }
 
-function Invoke-Install([string]$Label, [string]$Tasks = 'desktopicon') {
+function Invoke-Install([string]$Label, [string]$Tasks = 'desktopicon', [switch]$ExpectFailure) {
     $log = Join-Path $OutputDir ($Label + '-setup.log')
     Write-Host "[START] $Label"
     $log = [System.IO.Path]::GetFullPath($log)
+    $started = Get-Date
     $proc = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOCANCEL', '/SP-', "/LOG=`"$log`"", ('/TASKS="' + $Tasks + '"')) -PassThru
     $deadline = (Get-Date).AddMinutes(10)
 
@@ -239,6 +241,15 @@ function Invoke-Install([string]$Label, [string]$Tasks = 'desktopicon') {
     }
     $proc.Refresh()
     Write-Host "[EXIT] $Label code=$($proc.ExitCode)"
+    if ($ExpectFailure) {
+        if ($proc.ExitCode -eq 0) { throw "$Label succeeded but a failure was required." }
+        $installLog = Get-ChildItem -LiteralPath (Join-Path $DataDir 'logs') -Filter 'install-*.log' -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $started.AddSeconds(-10) } |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($null -eq $installLog) { throw "$Label did not write an installer log." }
+        Record $Label PASS "expected exit $($proc.ExitCode)"
+        return $installLog.FullName
+    }
     if ($proc.ExitCode -ne 0) { throw "$Label installer exit code $($proc.ExitCode). Setup log: $log" }
     Record $Label PASS "exit 0"
 }
@@ -357,6 +368,14 @@ function Invoke-Activation([int]$Port) {
     Record 'activation' PASS
 }
 
+function Assert-LicenseState([string]$Label, [int]$Port) {
+    $info = Invoke-RestMethod -Uri ("http://127.0.0.1:$Port/api/v1/public/onboarding") -TimeoutSec 20
+    if (-not $info.ownerCredentialConfigured -or -not $info.subscriptionActive -or -not $info.adminExists) {
+        throw "Activation, subscription and administrator state were not preserved by $Label."
+    }
+    Record "$Label-license-preserved" PASS
+}
+
 function Invoke-AdminSignupAndLogin([int]$Port) {
     $body = @{ fullName = 'Acceptance Administrator'; username = $script:AdminUser; password = $script:AdminPassword } | ConvertTo-Json
     $created = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/public/onboarding/administrator" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 20 -ErrorAction Stop
@@ -417,6 +436,11 @@ try {
     Invoke-Activation $port
     Invoke-AdminSignupAndLogin $port
 
+    $photoMarker = Join-Path $DataDir 'employee_photos\acceptance-photo-marker.txt'
+    $snapshotMarker = Join-Path $DataDir 'attendance_snapshots\acceptance-snapshot-marker.txt'
+    Set-Content -LiteralPath $photoMarker -Value 'preserve-me' -Encoding ASCII
+    Set-Content -LiteralPath $snapshotMarker -Value 'preserve-me' -Encoding ASCII
+
     Invoke-Install 'repair-install' 'desktopicon,firewall'
     Test-Application 'repair'
     Assert-NetworkMode 'repair' 'lan'
@@ -426,7 +450,34 @@ try {
     $loginBody = @{ username = $script:AdminUser; password = $script:AdminPassword } | ConvertTo-Json
     $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
     if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Activation/admin state was not preserved by repair.' }
+    Assert-LicenseState 'repair' $port
+    if ((Get-Content -LiteralPath $photoMarker -Raw).Trim() -ne 'preserve-me') { throw 'Repair did not preserve the employee photo storage marker.' }
     Record 'repair-preserves-activation-and-admin' PASS
+
+    Invoke-Install 'repair-install-repeat' 'desktopicon,firewall'
+    Test-Application 'repair-repeat'
+    Assert-NetworkMode 'repair-repeat' 'lan'
+    Assert-Database 'repair-repeat'
+    Assert-PreUpgradeBackup
+    Assert-LicenseState 'repair-repeat' (Get-AppPort)
+    if ((Get-Content -LiteralPath $photoMarker -Raw).Trim() -ne 'preserve-me') { throw 'Repeated repair did not preserve the employee photo storage marker.' }
+    Record 'repair-repeat-preserves-data-and-license' PASS
+
+    # A failed pre-upgrade backup must stop the run before the migration stage.
+    $backupDir = Join-Path $DataDir 'backups\pre-upgrade'
+    $savedBackupDir = Join-Path $DataDir ('backups\acceptance-pre-upgrade-' + [Guid]::NewGuid().ToString('N'))
+    Move-Item -LiteralPath $backupDir -Destination $savedBackupDir -Force
+    try {
+        Set-Content -LiteralPath $backupDir -Value 'acceptance backup failure' -Encoding ASCII
+        $failureLog = Invoke-Install 'backup-failure-install' 'desktopicon' -ExpectFailure
+        $failureText = Get-Content -LiteralPath $failureLog -Raw
+        if ($failureText -notmatch '\[pre-upgrade-backup\] ERROR') { throw 'The pre-upgrade backup failure was not reported by the installer.' }
+        if ($failureText -match 'Stage started: database-migrations') { throw 'Database migrations started after a pre-upgrade backup failure.' }
+        Record 'backup-failure-blocks-migrations' PASS
+    } finally {
+        Remove-Item -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue
+        Move-Item -LiteralPath $savedBackupDir -Destination $backupDir -Force
+    }
 
     # Controlled interrupted-configuration recovery: preserve the protected database password/state but remove the
     # master config, then let the installer rebuild it without changing roles, passwords or customer data.
@@ -442,10 +493,6 @@ try {
     if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Recovery did not preserve activation/admin state.' }
     Record 'recovery-preserves-data' PASS
 
-    $photoMarker = Join-Path $DataDir 'employee_photos\acceptance-photo-marker.txt'
-    $snapshotMarker = Join-Path $DataDir 'attendance_snapshots\acceptance-snapshot-marker.txt'
-    Set-Content -LiteralPath $photoMarker -Value 'preserve-me' -Encoding ASCII
-    Set-Content -LiteralPath $snapshotMarker -Value 'preserve-me' -Encoding ASCII
     $uninstaller = Join-Path $AppDir 'unins000.exe'
     if (-not (Test-Path $uninstaller)) { throw 'Uninstaller is missing.' }
     Write-Host '[START] Uninstall'

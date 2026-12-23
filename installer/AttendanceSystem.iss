@@ -61,6 +61,7 @@ Source: "..\installer\postgres\postgresql-16.16-1-windows-x64-minimal.zip"; Dest
 Source: "..\installer\postgres\VC_redist.x64.exe"; DestDir: "{app}\Installers"; Flags: ignoreversion
 ; Installer helper scripts (no secrets are passed to them).
 Source: "..\installer\windows\Install-AttendanceSystem.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
+Source: "..\installer\windows\InstallerIntegrity.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
 Source: "..\installer\windows\Uninstall-AttendanceSystem.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
 Source: "..\installer\windows\Prepare-AttendanceSystem.ps1"; Flags: dontcopy
 ; Owner activation verifier only. The plaintext credential is never built or shipped.

@@ -8,6 +8,7 @@ entries and `C:\ProgramData\AttendanceSystem\logs\install-*.log`. **Do not mark 
 
 - [ ] `windows-installer` workflow `regression` job passes (frontend TS/build, backend build, unit and integration).
 - [ ] Windows x64 self-contained API/Worker/Setup publish succeeds.
+- [ ] Installer SHA-256 and manifest tests pass under Windows PowerShell 5.1 and PowerShell 7.
 - [ ] `libSkiaSharp.dll` exists in the Windows publish output.
 - [ ] PostgreSQL payload is official **16.16** and contains `initdb.exe`, `pg_ctl.exe`, `pg_dump.exe`, `pg_restore.exe`.
 - [ ] Owner BCrypt verifier is supplied only through the protected build secret/path; no plaintext, private key or `.lic` file is shipped.
@@ -47,6 +48,7 @@ entries and `C:\ProgramData\AttendanceSystem\logs\install-*.log`. **Do not mark 
 - [ ] Existing installation is detected; services stop safely before replacement.
 - [ ] A pre-upgrade DB backup is created under `ProgramData\AttendanceSystem\backups\pre-upgrade`, verified with `pg_restore --list`, and its manifest SHA-256 matches.
 - [ ] Database rows, employee photos, attendance snapshots, device configuration, license/activation, notifications, sync history and backups survive repair/upgrade.
+- [ ] A repeated repair preserves the same database records, employee photos and licensing state.
 - [ ] API/Worker health returns and user can log in after restart.
 - [ ] Reboot the machine; all three services restart automatically and data remains available.
 - [ ] Cross-version upgrade from an actual previously shipped installer is tested with the previous artifact; record whether it passes. Do not claim automatic migration rollback unless implemented and verified.
