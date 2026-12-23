@@ -76,14 +76,14 @@ function Get-AttendanceServiceStateSnapshot {
 function Assert-AttendanceServiceStatePreserved($Before, $After, [string]$Label) {
     $expectedNames = @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')
     foreach ($name in $expectedNames) {
-        $before = @($Before.Services | Where-Object { $_.Name -eq $name })[0]
-        $after = @($After.Services | Where-Object { $_.Name -eq $name })[0]
-        if ($null -eq $before -or -not $before.Exists) { throw "$Label expected service $name to exist before the operation." }
-        if ($null -eq $after -or -not $after.Exists) { throw "$Label removed the existing service registration: $name" }
+        $beforeService = @($Before.Services | Where-Object { $_.Name -eq $name })[0]
+        $afterService = @($After.Services | Where-Object { $_.Name -eq $name })[0]
+        if ($null -eq $beforeService -or -not $beforeService.Exists) { throw "$Label expected service $name to exist before the operation." }
+        if ($null -eq $afterService -or -not $afterService.Exists) { throw "$Label removed the existing service registration: $name" }
         foreach ($property in @('StartType', 'DisplayName', 'PathName', 'StartName')) {
-            if ([string]$before.$property -ne [string]$after.$property) { throw "$Label changed $property for service $name." }
+            if ([string]$beforeService.$property -ne [string]$afterService.$property) { throw "$Label changed $property for service $name." }
         }
-        if ((@($before.DependsOn) -join ',') -ne (@($after.DependsOn) -join ',')) { throw "$Label changed dependencies for service $name." }
+        if ((@($beforeService.DependsOn) -join ',') -ne (@($afterService.DependsOn) -join ',')) { throw "$Label changed dependencies for service $name." }
     }
     if ((@($Before.OwnedServiceNames) -join ',') -ne (@($After.OwnedServiceNames) -join ',')) {
         throw "$Label created or removed an unexpected installer-owned service registration."
