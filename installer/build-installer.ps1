@@ -17,7 +17,7 @@ try {
   $vcRedist = Join-Path $root 'installer\postgres\VC_redist.x64.exe'
   if (-not (Test-Path $pgZip)) { throw "Bundled PostgreSQL payload not found: $pgZip" }
   if (-not (Test-Path $vcRedist)) { throw "Bundled VC++ runtime not found: $vcRedist" }
-  foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\InstallerIntegrity.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1')) {
+  foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\InstallerIntegrity.ps1','installer\windows\InstallerServices.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1')) {
     if (-not (Test-Path $script)) { throw "Installer helper script is missing: $script" }
   }
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -112,7 +112,7 @@ try {
   if (Test-Path 'publish/vendor') { throw 'Refusing to build: vendor tooling must never be published into the customer installer.' }
   if (Test-Path 'publish/api/wwwroot/owner-credential.hash') { throw 'Refusing to build: the activation hash must never be inside the web root.' }
   if (Test-Path 'publish/api/secrets') { throw 'Refusing to build: activation material must not be published into the API folder.' }
-  foreach ($requiredFile in @('publish/api/AttendanceSystem.Api.exe','publish/worker/AttendanceSystem.Worker.exe','publish/setup/AttendanceSystem.Setup.exe','publish/api/wwwroot/index.html')) {
+  foreach ($requiredFile in @('publish/api/AttendanceSystem.Api.exe','publish/worker/AttendanceSystem.Worker.exe','publish/setup/AttendanceSystem.Setup.exe','publish/api/wwwroot/index.html','publish/api/appsettings.Production.json')) {
     if (-not (Test-Path $requiredFile)) { throw "Required published file is missing: $requiredFile" }
   }
   $skiaNative = @(Get-ChildItem -Path 'publish' -Recurse -File -Filter 'libSkiaSharp.dll' -ErrorAction SilentlyContinue)

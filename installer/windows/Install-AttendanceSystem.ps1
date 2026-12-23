@@ -19,6 +19,13 @@ $ProgressPreference = 'SilentlyContinue'
 $script:Stage = 'startup'
 $script:Secrets = New-Object System.Collections.Generic.List[string]
 $script:State = @{}
+$script:CreatedServices = New-Object System.Collections.Generic.List[string]
+$script:ServiceBaseline = @()
+$script:ServiceBaselineSource = 'none'
+$script:ExistingInstallation = $false
+$script:MigrationsStarted = $false
+$script:MigrationsCompleted = $false
+$script:ConfigurationWritten = $false
 $preUpgradeDumpPath = $null
 $preUpgradeManifestPath = $null
 
@@ -38,6 +45,9 @@ $ApiDir = Join-Path $AppDir 'Api'
 $WorkerDir = Join-Path $AppDir 'Worker'
 $SetupDir = Join-Path $AppDir 'Setup'
 $ConfigPath = Join-Path $ConfigDir 'appsettings.Production.json'
+$ApiConfigPath = Join-Path $ApiDir 'appsettings.Production.json'
+$ApiTemplatePath = Join-Path $ApiDir 'appsettings.Production.template.json'
+$WorkerConfigPath = Join-Path $WorkerDir 'appsettings.Production.json'
 $StatePath = Join-Path $ConfigDir 'install-state.json'
 $ConnectionSecretPath = Join-Path $SecretsDir 'database-password.txt'
 $JwtSecretPath = Join-Path $SecretsDir 'jwt.key'
@@ -45,6 +55,7 @@ $SuperuserPath = Join-Path $SecretsDir 'postgres-superuser.txt'
 $OwnerHashPath = Join-Path $SecretsDir 'owner-credential.hash'
 $DeviceKeyPath = Join-Path $SecretsDir 'device-credentials.key'
 $InstallLog = Join-Path $LogsDir ('install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+$ServiceBaselinePath = Join-Path $LogsDir 'service-baseline.log'
 $script:LogReady = $false
 $script:RebootRecommended = $false
 
@@ -133,6 +144,27 @@ function Set-JsonProperty($Object, [string]$Name, $Value) {
     } else {
         $Object.$Name = $Value
     }
+}
+
+function Test-AttendanceRecoverableConfiguration($Configuration) {
+    if ($null -eq $Configuration) { return $false }
+    if ($null -eq $Configuration.PSObject.Properties['ConnectionStrings'] -or $null -eq $Configuration.ConnectionStrings) { return $false }
+    if ($null -eq $Configuration.ConnectionStrings.PSObject.Properties['Default']) { return $false }
+    $connectionString = [string]$Configuration.ConnectionStrings.Default
+    if ([string]::IsNullOrWhiteSpace($connectionString)) { return $false }
+    try {
+        $builder = New-Object System.Data.Common.DbConnectionStringBuilder
+        $builder.set_ConnectionString($connectionString)
+        foreach ($key in @('Port', 'Database', 'Username', 'Password')) {
+            if ([string]::IsNullOrWhiteSpace([string]$builder[$key])) { return $false }
+        }
+    } catch {
+        return $false
+    }
+    if ($null -eq $Configuration.PSObject.Properties['Jwt'] -or $null -eq $Configuration.Jwt) { return $false }
+    if ($null -eq $Configuration.Jwt.PSObject.Properties['Key']) { return $false }
+    if ([string]::IsNullOrWhiteSpace([string]$Configuration.Jwt.Key) -or ([string]$Configuration.Jwt.Key).Length -lt 32) { return $false }
+    return $true
 }
 
 function Save-State {
@@ -295,17 +327,6 @@ function Stop-ServiceIfPresent([string]$Name) {
     }
 }
 
-function Remove-ServiceIfPresent([string]$Name) {
-    Stop-ServiceIfPresent $Name
-    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
-    if ($null -eq $service) { return }
-    & sc.exe delete $Name | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not delete service $Name." }
-    $deadline = (Get-Date).AddSeconds(30)
-    while ($null -ne (Get-Service -Name $Name -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-    if ($null -ne (Get-Service -Name $Name -ErrorAction SilentlyContinue)) { throw "Service $Name is still registered after deletion." }
-}
-
 function Set-PostgresConfig {
     $conf = Join-Path $PgData 'postgresql.conf'
     $lines = @()
@@ -349,6 +370,58 @@ function Read-State {
     } catch { Write-InstallLog ("Installation state is unreadable and will be rebuilt: " + $_.Exception.Message) }
 }
 
+function Read-ServiceBaseline {
+    if (Test-Path -LiteralPath $ServiceBaselinePath) {
+        try {
+            $file = Get-Item -LiteralPath $ServiceBaselinePath -ErrorAction Stop
+            if ($file.LastWriteTime -lt (Get-Date).AddMinutes(-120)) { throw 'the pre-install snapshot is stale' }
+            $obj = Get-Content -LiteralPath $ServiceBaselinePath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+            if ($null -eq $obj -or $null -eq $obj.PSObject.Properties['services']) { throw 'the pre-install snapshot has no service list' }
+            $parsed = @()
+            foreach ($entry in @($obj.services)) {
+                if ($null -eq $entry -or $null -eq $entry.PSObject.Properties['name']) { throw 'the pre-install snapshot contains an invalid service entry' }
+                $parsed += [pscustomobject]@{
+                    Name = [string]$entry.name
+                    Exists = [bool]$entry.exists
+                    Status = [string]$entry.status
+                    StartType = [string]$entry.startType
+                }
+            }
+            if ($parsed.Count -eq 0) { throw 'the pre-install snapshot is empty' }
+            $script:ServiceBaseline = $parsed
+            $script:ServiceBaselineSource = 'prepare-script'
+            return
+        } catch {
+            Write-InstallLog ('Pre-install service baseline was not usable and will be recomputed: ' + $_.Exception.Message)
+        }
+    }
+    $script:ServiceBaseline = @(Get-AttendanceServiceBaseline -Names @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres'))
+    $script:ServiceBaselineSource = 'helper-startup'
+}
+
+function Format-ServiceBaseline {
+    if (@($script:ServiceBaseline).Count -eq 0) { return 'unavailable' }
+    $parts = @()
+    foreach ($item in @($script:ServiceBaseline)) {
+        if ($item.Exists) { $parts += ($item.Name + '=' + $item.Status) } else { $parts += ($item.Name + '=absent') }
+    }
+    return ($parts -join '; ')
+}
+
+function Format-CurrentServices {
+    $parts = @()
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
+        $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if ($null -eq $service) { $parts += ($name + '=absent') } else { $parts += ($name + '=' + [string]$service.Status) }
+    }
+    return ($parts -join '; ')
+}
+
+function Format-CreatedServices {
+    if ($script:CreatedServices.Count -eq 0) { return 'none' }
+    return (@($script:CreatedServices) -join ', ')
+}
+
 function Invoke-SetupTool([string]$Arguments, [string]$Stage) {
     $setup = Join-Path $SetupDir 'AttendanceSystem.Setup.exe'
     if (-not (Test-Path $setup)) { throw "Setup tool not found: $setup" }
@@ -373,13 +446,22 @@ function New-DiagnosticBundle([string]$Message, [string]$Line, [string]$ErrorTyp
             'OS: ' + [System.Environment]::OSVersion.VersionString,
             '64-bit OS: ' + [System.Environment]::Is64BitOperatingSystem,
             'Reboot recommended: ' + $script:RebootRecommended,
+            'Existing installation detected: ' + $script:ExistingInstallation,
+            'Configuration written successfully: ' + $script:ConfigurationWritten,
+            'Migrations started: ' + $script:MigrationsStarted,
+            'Migrations completed: ' + $script:MigrationsCompleted,
+            'Repair retry required: yes',
+            'Application services are not restarted automatically.',
             '',
-            'Services:'
+            'Services at installer start (source: ' + $script:ServiceBaselineSource + '):',
+            '  ' + (Format-ServiceBaseline),
+            '',
+            'Services now:',
+            '  ' + (Format-CurrentServices),
+            '',
+            'Services created during this run:',
+            '  ' + (Format-CreatedServices)
         )
-        foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
-            $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
-            $summary += if ($null -eq $svc) { "  $name : not installed" } else { "  $name : $($svc.Status)" }
-        }
         if ($script:State.ContainsKey('apiPort')) {
             try {
                 $health = Invoke-WebRequest -Uri ("http://127.0.0.1:" + $script:State['apiPort'] + "/health") -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
@@ -405,6 +487,14 @@ function New-DiagnosticBundle([string]$Message, [string]$Line, [string]$ErrorTyp
             'Attendance System installation failed.',
             'Stage: ' + $script:Stage,
             'Error: ' + (Protect-LogText $Message),
+            'Configuration written successfully: ' + $script:ConfigurationWritten,
+            'Migrations started: ' + $script:MigrationsStarted,
+            'Migrations completed: ' + $script:MigrationsCompleted,
+            'Services at installer start: ' + (Format-ServiceBaseline),
+            'Services now: ' + (Format-CurrentServices),
+            'Services created during this run: ' + (Format-CreatedServices),
+            'Repair retry required: yes. Existing service registrations are preserved; services may be stopped.',
+            'Application services were not restarted automatically.',
             'Diagnostics: ' + $zip,
             'Do not delete C:\ProgramData\AttendanceSystem; it contains the database and activation state.'
         )
@@ -422,12 +512,16 @@ try {
     $integrityHelper = Join-Path $PSScriptRoot 'InstallerIntegrity.ps1'
     if (-not (Test-Path -LiteralPath $integrityHelper -PathType Leaf)) { throw "Installer integrity helper is missing: $integrityHelper" }
     . $integrityHelper
+    $serviceHelper = Join-Path $PSScriptRoot 'InstallerServices.ps1'
+    if (-not (Test-Path -LiteralPath $serviceHelper -PathType Leaf)) { throw "Installer service helper is missing: $serviceHelper" }
+    . $serviceHelper
     Protect-Path $DataDir $true
     foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, $PhotoDir, $SnapshotDir)) { Protect-Path $dir $true }
     [System.IO.File]::WriteAllText($InstallLog, '', [System.Text.UTF8Encoding]::new($false))
     Protect-Path $InstallLog $false
     $script:LogReady = $true
     Read-State
+    Read-ServiceBaseline
     Set-Stage 'preflight'
     Write-InstallLog 'Attendance System installer version 1.2.0 starting'
 
@@ -464,14 +558,30 @@ try {
     Set-Stage 'read-existing-configuration'
     $existing = $null
     $preExistingConnectionSecret = Test-Path $ConnectionSecretPath
-    if (Test-Path $ConfigPath) { $existing = Read-JsonFile $ConfigPath 'Existing Attendance System configuration' }
+    if (Test-Path $ConfigPath) {
+        $existing = Read-JsonFile $ConfigPath 'Existing Attendance System configuration'
+    } elseif (Test-Path $ApiConfigPath) {
+        try {
+            $candidate = Read-JsonFile $ApiConfigPath 'Existing API production configuration'
+            if (Test-AttendanceRecoverableConfiguration $candidate) {
+                $existing = $candidate
+                Write-InstallLog 'Master configuration is missing; recovered installer-managed settings from the existing API production configuration.'
+            } else {
+                Write-InstallLog 'Existing API production configuration is incomplete and will not be used as a recovery source.'
+            }
+        } catch {
+            Write-InstallLog ('Existing API production configuration could not be read for recovery: ' + $_.Exception.Message)
+        }
+    }
+    $hadServicesBefore = @($script:ServiceBaseline | Where-Object { $_.Exists }).Count -gt 0
+    $script:ExistingInstallation = ($null -ne $existing) -or $script:State.ContainsKey('version') -or ($script:State.ContainsKey('installation') -and [string]$script:State['installation'] -eq 'complete') -or $hadServicesBefore
     $databaseName = 'attendance'
     $databaseUser = 'attendance_app'
     $databasePassword = $null
     $jwtKey = $null
     if ($null -ne $existing -and $null -ne $existing.ConnectionStrings -and $null -ne $existing.ConnectionStrings.PSObject.Properties['Default'] -and -not [string]::IsNullOrWhiteSpace([string]$existing.ConnectionStrings.Default)) {
         $builder = New-Object System.Data.Common.DbConnectionStringBuilder
-        $builder.ConnectionString = [string]$existing.ConnectionStrings.Default
+        $builder.set_ConnectionString([string]$existing.ConnectionStrings.Default)
         if (-not [string]::IsNullOrWhiteSpace([string]$builder['Database'])) { $databaseName = ([string]$builder['Database']).Trim() }
         if (-not [string]::IsNullOrWhiteSpace([string]$builder['Username'])) { $databaseUser = ([string]$builder['Username']).Trim() }
         if (-not [string]::IsNullOrWhiteSpace([string]$builder['Password'])) { $databasePassword = [string]$builder['Password'] }
@@ -497,8 +607,6 @@ try {
     Set-Stage 'stop-existing-services'
     foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) { Stop-ServiceIfPresent $name }
     Stop-ServiceIfPresent 'AttendanceSystemPostgres'
-    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) { Remove-ServiceIfPresent $name }
-    Remove-ServiceIfPresent 'AttendanceSystemPostgres'
     Complete-Stage 'stop-existing-services'
 
     Set-Stage 'choose-ports'
@@ -630,24 +738,52 @@ try {
 
     Set-Stage 'postgres-service'
     $pgCtl = Join-Path $PgBin 'pg_ctl.exe'
-    $registered = $false
     $networkArgs = 'register -N AttendanceSystemPostgres -D "' + $PgData + '" -S auto -U "NT AUTHORITY\NetworkService"'
     $localSystemArgs = 'register -N AttendanceSystemPostgres -D "' + $PgData + '" -S auto'
+    $pgRegistration = Get-AttendanceServiceRegistration 'AttendanceSystemPostgres'
+    if ($null -eq $pgRegistration) {
+        $registered = $false
+        try {
+            Invoke-Process 'register-postgres-network-service' $pgCtl $networkArgs | Out-Null
+            $registered = $true
+        } catch {
+            Write-InstallLog ('NetworkService registration failed; using LocalSystem: ' + $_.Exception.Message)
+        }
+        if (-not $registered) {
+            Invoke-Process 'register-postgres-local-system' $pgCtl $localSystemArgs | Out-Null
+        }
+        $pgRegistration = Get-AttendanceServiceRegistration 'AttendanceSystemPostgres'
+        if ($null -eq $pgRegistration) { throw 'PostgreSQL service registration did not create AttendanceSystemPostgres.' }
+        Add-AttendanceCreatedService 'AttendanceSystemPostgres'
+    } else {
+        Write-InstallLog 'Reusing existing AttendanceSystemPostgres service registration.'
+    }
+
+    $pgPath = [string]$pgRegistration.Cim.PathName
     try {
-        Invoke-Process 'register-postgres-network-service' $pgCtl $networkArgs | Out-Null
-        $registered = $true
+        $null = Assert-AttendancePostgresServiceRegistration -CommandLine $pgPath -ExpectedExecutable $pgCtl -ExpectedDataDirectory $PgData -ExpectedServiceName 'AttendanceSystemPostgres'
     } catch {
-        Write-InstallLog ('NetworkService registration failed; using LocalSystem: ' + $_.Exception.Message)
+        throw ('The existing AttendanceSystemPostgres service registration is invalid or conflicting. The installer will not overwrite or reuse it. ' + $_.Exception.Message)
     }
-    if (-not $registered) {
-        Invoke-Process 'register-postgres-local-system' $pgCtl $localSystemArgs | Out-Null
+    $pgAccountKey = Get-AttendanceServiceAccountKey ([string]$pgRegistration.Cim.StartName)
+    if ($pgAccountKey -ne 'networkservice' -and $pgAccountKey -ne 'localsystem') {
+        throw 'The existing AttendanceSystemPostgres service uses an unsupported account. The installer will not overwrite it.'
     }
-    try { Start-Service -Name 'AttendanceSystemPostgres' -ErrorAction Stop }
-    catch {
-        Write-InstallLog ('PostgreSQL did not start under NetworkService; retrying under LocalSystem: ' + $_.Exception.Message)
-        Remove-ServiceIfPresent 'AttendanceSystemPostgres'
-        Invoke-Process 'register-postgres-local-system-retry' $pgCtl $localSystemArgs | Out-Null
-        Start-Service -Name 'AttendanceSystemPostgres' -ErrorAction Stop
+    Invoke-AttendanceScEx 'service-AttendanceSystemPostgres-start' 'config "AttendanceSystemPostgres" start= auto'
+    $pgRegistration = Get-AttendanceServiceRegistration 'AttendanceSystemPostgres'
+    if ($null -eq $pgRegistration -or [string]$pgRegistration.Cim.StartMode -ne 'Auto') {
+        throw 'AttendanceSystemPostgres is not configured for automatic startup.'
+    }
+    $pgService = Get-Service -Name 'AttendanceSystemPostgres' -ErrorAction Stop
+    if ($pgService.Status -ne 'Running') {
+        try {
+            Start-Service -Name 'AttendanceSystemPostgres' -ErrorAction Stop
+        } catch {
+            if ($pgAccountKey -ne 'networkservice') { throw }
+            Write-InstallLog 'PostgreSQL did not start under NetworkService; retrying under LocalSystem without removing the registration.'
+            Invoke-AttendanceScEx 'service-AttendanceSystemPostgres-account-fallback' 'config "AttendanceSystemPostgres" obj= "LocalSystem"'
+            Start-Service -Name 'AttendanceSystemPostgres' -ErrorAction Stop
+        }
     }
     $pgReady = $false
     for ($i = 0; $i -lt 60; $i++) {
@@ -669,7 +805,10 @@ try {
     if ($dbExists -eq '1' -and $null -eq $existing -and -not $preExistingConnectionSecret) {
         throw 'An application database already exists but no protected configuration or password was found. Manual recovery is required; the installer will not overwrite the database.'
     }
-    if ($null -eq $databasePassword -or $databasePassword.Length -lt 16) {
+    if (($dbExists -eq '1' -or $roleExists -eq '1') -and [string]::IsNullOrWhiteSpace($databasePassword)) {
+        throw 'An existing application database or role was found, but the protected application password could not be recovered. The installer will not generate a replacement or reset the database password. Restore database-password.txt or the master configuration from backup.'
+    }
+    if ($dbExists -ne '1' -and $roleExists -ne '1' -and ([string]::IsNullOrWhiteSpace($databasePassword) -or $databasePassword.Length -lt 16)) {
         $databasePassword = New-RandomSecret 32
         Write-ProtectedText $ConnectionSecretPath ($databasePassword + "`r`n")
     }
@@ -764,6 +903,9 @@ try {
 
     Set-Stage 'write-configuration'
     if ($null -eq $jwtKey -or $jwtKey.Length -lt 32) {
+        if ($script:ExistingInstallation) {
+            throw 'The protected JWT key is missing for an existing installation. The installer will not generate a replacement key. Restore jwt.key from backup and retry.'
+        }
         $jwtKey = New-RandomSecret 64
         Write-ProtectedText $JwtSecretPath ($jwtKey + "`r`n")
     }
@@ -773,12 +915,18 @@ try {
     if ($ownerHash -notmatch '^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$') { throw 'The installed owner credential hash is not a valid BCrypt hash.' }
     Protect-Path $OwnerHashPath $false
     Grant-Sid $OwnerHashPath $false 'S-1-5-19' 'R'
-    if (-not (Test-Path $DeviceKeyPath)) { Write-ProtectedText $DeviceKeyPath ((New-RandomSecret 32) + "`r`n") }
+    if (-not (Test-Path $DeviceKeyPath)) {
+        if ($script:ExistingInstallation) {
+            throw 'The protected device credential key is missing for an existing installation. The installer will not generate a replacement key. Restore device-credentials.key from backup and retry.'
+        }
+        Write-ProtectedText $DeviceKeyPath ((New-RandomSecret 32) + "`r`n")
+    }
     Grant-Sid $DeviceKeyPath $false 'S-1-5-19' 'R'
 
     $apiConfig = Get-Content -LiteralPath (Join-Path $ApiDir 'appsettings.json') -Raw | ConvertFrom-Json
-    $apiProductionPath = Join-Path $ApiDir 'appsettings.Production.json'
-    if (Test-Path $apiProductionPath) { $overlay = Read-JsonFile $apiProductionPath 'API production template'; Merge-Json $apiConfig $overlay }
+    $apiOverlayPath = $ApiTemplatePath
+    if (-not (Test-Path -LiteralPath $apiOverlayPath)) { $apiOverlayPath = $ApiConfigPath }
+    if (Test-Path -LiteralPath $apiOverlayPath) { $overlay = Read-JsonFile $apiOverlayPath 'API configuration template'; Merge-Json $apiConfig $overlay }
     if ($null -eq $apiConfig.PSObject.Properties['ConnectionStrings'] -or $null -eq $apiConfig.ConnectionStrings) { Set-JsonProperty $apiConfig 'ConnectionStrings' ([pscustomobject]@{}) }
     $csBuilder = New-Object System.Data.Common.DbConnectionStringBuilder
     $csBuilder['Host'] = '127.0.0.1'
@@ -828,17 +976,18 @@ try {
     }
     $masterJson = $apiConfig | ConvertTo-Json -Depth 20
     Write-ProtectedText $ConfigPath $masterJson
-    Write-ProtectedText (Join-Path $ApiDir 'appsettings.Production.json') $masterJson
-    Write-ProtectedText (Join-Path $WorkerDir 'appsettings.Production.json') ($workerConfig | ConvertTo-Json -Depth 20)
+    Write-ProtectedText $ApiConfigPath $masterJson
+    Write-ProtectedText $WorkerConfigPath ($workerConfig | ConvertTo-Json -Depth 20)
     Grant-Sid $ConfigPath $false 'S-1-5-19' 'R'
-    Grant-Sid (Join-Path $ApiDir 'appsettings.Production.json') $false 'S-1-5-19' 'R'
-    Grant-Sid (Join-Path $WorkerDir 'appsettings.Production.json') $false 'S-1-5-19' 'R'
+    Grant-Sid $ApiConfigPath $false 'S-1-5-19' 'R'
+    Grant-Sid $WorkerConfigPath $false 'S-1-5-19' 'R'
     Grant-Sid $ConfigDir $true 'S-1-5-19' 'RX'
     Grant-Sid $SecretsDir $false 'S-1-5-19' 'RX'
     Grant-Sid $LogsDir $true 'S-1-5-19' 'M'
     Grant-Sid $BackupsDir $true 'S-1-5-19' 'M'
     Grant-Sid $PhotoDir $true 'S-1-5-19' 'M'
     Grant-Sid $SnapshotDir $true 'S-1-5-19' 'M'
+    $script:ConfigurationWritten = $true
     Complete-Stage 'write-configuration'
 
     Set-Stage 'database-migrations'
@@ -849,7 +998,9 @@ try {
     }
     $env:ConnectionStrings__Default = $connectionString
     try {
+        $script:MigrationsStarted = $true
         Invoke-SetupTool 'migrate' 'database-migrate'
+        $script:MigrationsCompleted = $true
         Invoke-SetupTool 'configure-defaults' 'database-defaults'
         $backupSqlPath = $BackupsDir.Replace("'", "''")
         Invoke-PsqlInput $databaseName ("INSERT INTO app_settings (key, value, updated_at) VALUES ('BackupDirectory', '" + $backupSqlPath + "', now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now() WHERE app_settings.value = 'backups';") 'database-backup-directory' $databasePassword $databaseUser
@@ -860,25 +1011,17 @@ try {
     Complete-Stage 'database-migrations'
 
     Set-Stage 'services'
-    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) { Remove-ServiceIfPresent $name }
     $apiExe = Join-Path $ApiDir 'AttendanceSystem.Api.exe'
     $workerExe = Join-Path $WorkerDir 'AttendanceSystem.Worker.exe'
     $apiBinary = '"' + $apiExe + '" --contentRoot "' + $ApiDir + '"'
     $workerBinary = '"' + $workerExe + '" --contentRoot "' + $WorkerDir + '"'
-    New-Service -Name 'AttendanceSystemApi' -BinaryPathName $apiBinary -DisplayName 'Attendance System API' -StartupType Automatic | Out-Null
-    New-Service -Name 'AttendanceSystemWorker' -BinaryPathName $workerBinary -DisplayName 'Attendance System Worker' -StartupType Automatic | Out-Null
-    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) {
-        try {
-            Invoke-Process ("service-account-$name") 'sc.exe' ('config ' + $name + ' obj= "NT AUTHORITY\LocalService"') | Out-Null
-        } catch {
-            Write-InstallLog ("LocalService could not be configured for $name; using LocalSystem: " + $_.Exception.Message)
-            Invoke-Process ("service-account-fallback-$name") 'sc.exe' ('config ' + $name + ' obj= LocalSystem') | Out-Null
-        }
-        Invoke-Process ("service-dependency-$name") 'sc.exe' ('config ' + $name + ' depend= AttendanceSystemPostgres') | Out-Null
-        Invoke-Process ("service-recovery-$name") 'sc.exe' ('failure ' + $name + ' reset= 86400 actions= restart/5000/restart/5000/restart/5000') | Out-Null
-        Invoke-Process ("service-recovery-flag-$name") 'sc.exe' ('failureflag ' + $name + ' 1') | Out-Null
-        New-ItemProperty -Path ('HKLM:\SYSTEM\CurrentControlSet\Services\' + $name) -Name Environment -PropertyType MultiString -Value @('ASPNETCORE_ENVIRONMENT=Production', 'DOTNET_ENVIRONMENT=Production', "ASPNETCORE_URLS=http://${listenHost}:$ApiPort", ("PATH=" + $PgBin + ';' + $env:Path)) -Force | Out-Null
-    }
+    $serviceEnvironment = @('ASPNETCORE_ENVIRONMENT=Production', 'DOTNET_ENVIRONMENT=Production', "ASPNETCORE_URLS=http://${listenHost}:$ApiPort", ("PATH=" + $PgBin + ';' + $env:Path))
+    Ensure-AttendanceService -Name 'AttendanceSystemApi' -BinaryPathName $apiBinary -DisplayName 'Attendance System API' `
+        -ExpectedExecutable $apiExe -ServiceAccount 'NT AUTHORITY\LocalService' -FallbackAccount 'LocalSystem' `
+        -Dependency 'AttendanceSystemPostgres' -ConfigureRecoveryPolicy -EnvironmentVariables $serviceEnvironment | Out-Null
+    Ensure-AttendanceService -Name 'AttendanceSystemWorker' -BinaryPathName $workerBinary -DisplayName 'Attendance System Worker' `
+        -ExpectedExecutable $workerExe -ServiceAccount 'NT AUTHORITY\LocalService' -FallbackAccount 'LocalSystem' `
+        -Dependency 'AttendanceSystemPostgres' -ConfigureRecoveryPolicy -EnvironmentVariables $serviceEnvironment | Out-Null
     Grant-Sid $AppDir $true 'S-1-5-19' 'RX'
     Grant-Sid $DataDir $false 'S-1-5-19' 'RX'
     foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) {

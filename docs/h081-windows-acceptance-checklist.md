@@ -9,6 +9,9 @@ entries and `C:\ProgramData\AttendanceSystem\logs\install-*.log`. **Do not mark 
 - [ ] `windows-installer` workflow `regression` job passes (frontend TS/build, backend build, unit and integration).
 - [ ] Windows x64 self-contained API/Worker/Setup publish succeeds.
 - [ ] Installer SHA-256 and manifest tests pass under Windows PowerShell 5.1 and PowerShell 7.
+- [ ] Non-destructive service lifecycle tests pass under Windows PowerShell 5.1 and PowerShell 7.
+- [ ] Installer service executable identity and PostgreSQL command-line validation tests pass under Windows PowerShell 5.1 and PowerShell 7.
+- [ ] Installer configuration-recovery validator tests pass under Windows PowerShell 5.1 and PowerShell 7.
 - [ ] `libSkiaSharp.dll` exists in the Windows publish output.
 - [ ] PostgreSQL payload is official **16.16** and contains `initdb.exe`, `pg_ctl.exe`, `pg_dump.exe`, `pg_restore.exe`.
 - [ ] Owner BCrypt verifier is supplied only through the protected build secret/path; no plaintext, private key or `.lic` file is shipped.
@@ -45,10 +48,12 @@ entries and `C:\ProgramData\AttendanceSystem\logs\install-*.log`. **Do not mark 
 
 ## D. Repair/upgrade and data preservation
 
-- [ ] Existing installation is detected; services stop safely before replacement.
+- [ ] Existing installation is detected; all three services stop safely before replacement in dependency order.
+- [ ] Existing service registrations are reused and reconfigured; no service is deleted and recreated, and no duplicate service is created.
+- [ ] Effective API/Worker `appsettings.Production.json` files are not replaced by packaged defaults during repair.
 - [ ] A pre-upgrade DB backup is created under `ProgramData\AttendanceSystem\backups\pre-upgrade`, verified with `pg_restore --list`, and its manifest SHA-256 matches.
 - [ ] Database rows, employee photos, attendance snapshots, device configuration, license/activation, notifications, sync history and backups survive repair/upgrade.
-- [ ] A repeated repair preserves the same database records, employee photos and licensing state.
+- [ ] A repeated repair preserves the same database records, employee photos, licensing state, service registrations, protected credentials and installer-managed configuration.
 - [ ] API/Worker health returns and user can log in after restart.
 - [ ] Reboot the machine; all three services restart automatically and data remains available.
 - [ ] Cross-version upgrade from an actual previously shipped installer is tested with the previous artifact; record whether it passes. Do not claim automatic migration rollback unless implemented and verified.
@@ -58,17 +63,21 @@ entries and `C:\ProgramData\AttendanceSystem\logs\install-*.log`. **Do not mark 
 - [ ] Scheduled/manual backup writes a dump plus `.assets.zip` sidecar into ProgramData backups.
 - [ ] Backup integrity manifest/hash matches.
 - [ ] Restore into an isolated database/images root is verified; no customer DB is overwritten by the test.
-- [ ] Failure of pre-upgrade backup blocks migration with a clear error.
+- [ ] Failure of pre-upgrade backup blocks migration with a clear error, preserves all three service registrations, and leaves API/Worker stopped rather than deleted.
+- [ ] A failed repair preserves effective configuration, secrets, activation material, customer markers and the original verified backup.
+- [ ] Missing-master-configuration recovery uses a validated protected configuration source and preserves license/activation, database credentials and installer-managed configuration.
 - [ ] Recovery procedure in `h081-upgrade-uninstall-guide.md` is executable using the bundled PostgreSQL tools.
 
 ## F. Uninstall
 
 - [ ] Uninstall removes the three Attendance System services and installed binaries/shortcuts.
+- [ ] Uninstall removes installer-owned API firewall rules and does not remove unrelated firewall rules.
 - [ ] Uninstall preserves `ProgramData\AttendanceSystem` by default, including DB, photos, snapshots, backups, secrets, logs and activation state.
 - [ ] Unrelated PostgreSQL installations/services and databases are untouched.
 - [ ] Permanent deletion is a separate explicit action with confirmation.
 
 ## G. Evidence retention
 
-- [ ] Save `windows-acceptance.json`, setup logs, service state, firewall output, backup manifest and hashes.
+- [ ] Save `windows-acceptance.json`, setup logs, service state, `prepare-*.log`, `service-baseline.log`, `install-*.log`, `last-install-error.txt`, firewall output, backup manifest and hashes.
 - [ ] Keep failed-run diagnostics; never overwrite a failure with a success claim.
+- [ ] Report service registration preservation separately from automatic application availability after failure.

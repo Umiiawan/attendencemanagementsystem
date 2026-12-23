@@ -33,6 +33,11 @@ declared in the frontend lock file), vendor/private license tooling and owner cr
 of the customer publish. The customer Setup publish is
 built with `CUSTOMER_BUILD` and excludes `owner-credential set/verify/path`.
 
+Development dependency audit follow-up (separate task): the owner independently verified `npm audit --omit=dev`
+reports 0 vulnerabilities, while the full `npm audit` reports 2 development-only advisories associated with
+Vite/esbuild. Runtime/customer dependencies are not affected. Do not run `npm audit fix --force` as part of installer
+work; schedule a controlled Vite/esbuild development-tooling upgrade separately.
+
 ## Offline and network guarantees
 
 - No mandatory internet, Docker, Node.js, .NET SDK, external package manager, cloud database, AI service or image host at runtime.

@@ -21,13 +21,17 @@ Windows build machine or the GitHub Windows runner; see `installer/README.md` an
 4. Choose whether to create the desktop shortcut and whether to explicitly allow LAN browsers. **LAN is
    off by default**; the default API binding is `127.0.0.1` and no firewall rule is created.
 5. The installer checks architecture, disk space, pending restart, ports and existing PostgreSQL services.
-6. It stops prior Attendance System services, installs the new binaries, extracts PostgreSQL, initializes a dedicated
-   cluster/data directory under `C:\ProgramData\AttendanceSystem\PostgreSQL\data`, creates the restricted
-   `attendance_app` role and `attendance` database with generated credentials, applies migrations, writes protected
-   configuration, and registers/starts:
+6. It stops prior Attendance System services, installs the new binaries, extracts PostgreSQL, preserves an existing
+   cluster/data directory under `C:\ProgramData\AttendanceSystem\PostgreSQL\data` (or initializes one on a fresh
+   installation), preserves existing credentials on repair (while generating dedicated credentials on a fresh
+   installation), applies migrations (after verifying a pre-upgrade backup when the database already exists), writes
+   protected configuration, and creates or reuses:
    - `AttendanceSystemPostgres`
    - `AttendanceSystemApi`
    - `AttendanceSystemWorker`
+
+   Repair/upgrade reuses existing service registrations and effective application configuration. It does not delete
+   service registrations or silently regenerate existing database, JWT or device credentials.
 7. Installation succeeds only when PostgreSQL, the API health endpoint, the frontend and the activation screen pass.
    If a required service is unhealthy, the installer reports failure and leaves diagnostics.
 

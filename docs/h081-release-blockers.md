@@ -25,7 +25,16 @@ executed and evidenced before customer delivery.
 | 18 | Missing image fallback | OPEN | Automated restore with missing photo/snapshot files and UI fallback. |
 | 19 | Original supported database upgrade | OPEN (8→10 populated baseline tested) | Upgrade from the actual originally shipped database version/installation. |
 | 20 | Physical device validation | OPEN | ZKTeco TCP and Hikvision ISAPI acceptance with model/firmware evidence. |
-| 21 | Windows runtime and installer acceptance | BLOCKED on Windows host/runner | Fresh install, services, health, default localhost/LAN opt-in, repair/upgrade, backup, uninstall checks. |
+| 21 | Windows runtime and installer acceptance | OPEN — H08.2.4 implementation complete locally; Windows acceptance rerun pending | Full `windows-installer` workflow must pass: non-destructive service lifecycle, fresh install, services, health, default localhost/LAN opt-in, repair/upgrade, failed-backup service preservation, recovery and uninstall checks. |
+
+## H08.2.4 installer lifecycle note
+
+H08.2.4 implements the non-destructive service lifecycle, service baseline/failure-state diagnostics, effective
+configuration preservation, validated missing-configuration recovery, and stronger Windows acceptance assertions.
+These changes are **not yet Windows-verified**. The mandatory `windows-installer.yml` workflow must pass on the
+final commit before blocker 21 can be closed or the approved customer artifact can be published. macOS parser,
+integrity, build, publish or mock evidence does not substitute for Windows Service Control Manager and Inno Setup
+execution.
 
 New H08.1 packaging work (pre-upgrade DB backup, ProgramData image/backup paths, default loopback binding, manifest,
 and updated PostgreSQL payload) must itself pass the Windows acceptance workflow. None of the open items above is

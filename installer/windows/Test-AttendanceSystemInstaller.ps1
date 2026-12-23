@@ -22,6 +22,134 @@ function Record([string]$Name, [string]$Status, [string]$Detail = '') {
     Write-Host "[$Status] $Name $Detail"
 }
 
+function Get-FileFingerprint([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Required file is missing: $Path" }
+    return Get-Sha256 -Path $Path
+}
+
+function Assert-FilesUnchanged([hashtable]$Expected, [string]$Label) {
+    foreach ($path in $Expected.Keys) {
+        if ((Get-FileFingerprint $path) -ne $Expected[$path]) { throw "$Label file changed unexpectedly: $path" }
+    }
+}
+
+function Get-AttendanceServiceSnapshot {
+    $result = @()
+    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
+        $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if ($null -eq $service) {
+            $result += [pscustomobject]@{
+                Name = $name; Exists = $false; Status = 'Absent'; StartType = ''; DisplayName = ''
+                PathName = ''; StartName = ''; DependsOn = @()
+            }
+            continue
+        }
+        $cim = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $name + "'") -ErrorAction Stop
+        if ($null -eq $cim) { throw "Service $name is registered but its configuration could not be read." }
+        $result += [pscustomobject]@{
+            Name = $name
+            Exists = $true
+            Status = [string]$service.Status
+            StartType = [string]$service.StartType
+            DisplayName = [string]$service.DisplayName
+            PathName = [string]$cim.PathName
+            StartName = [string]$cim.StartName
+            DependsOn = @($service.ServicesDependedOn | ForEach-Object { $_.Name } | Sort-Object)
+        }
+    }
+    return $result
+}
+
+function Get-InstallerOwnedServiceNames {
+    return @(Get-CimInstance -ClassName Win32_Service -ErrorAction Stop |
+        Where-Object { $_.PathName -and ([string]$_.PathName).IndexOf($AppDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+        ForEach-Object { $_.Name } | Sort-Object)
+}
+
+function Get-AttendanceServiceStateSnapshot {
+    return [pscustomobject]@{
+        Services = @(Get-AttendanceServiceSnapshot)
+        OwnedServiceNames = @(Get-InstallerOwnedServiceNames)
+    }
+}
+
+function Assert-AttendanceServiceStatePreserved($Before, $After, [string]$Label) {
+    $expectedNames = @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')
+    foreach ($name in $expectedNames) {
+        $before = @($Before.Services | Where-Object { $_.Name -eq $name })[0]
+        $after = @($After.Services | Where-Object { $_.Name -eq $name })[0]
+        if ($null -eq $before -or -not $before.Exists) { throw "$Label expected service $name to exist before the operation." }
+        if ($null -eq $after -or -not $after.Exists) { throw "$Label removed the existing service registration: $name" }
+        foreach ($property in @('StartType', 'DisplayName', 'PathName', 'StartName')) {
+            if ([string]$before.$property -ne [string]$after.$property) { throw "$Label changed $property for service $name." }
+        }
+        if ((@($before.DependsOn) -join ',') -ne (@($after.DependsOn) -join ',')) { throw "$Label changed dependencies for service $name." }
+    }
+    if ((@($Before.OwnedServiceNames) -join ',') -ne (@($After.OwnedServiceNames) -join ',')) {
+        throw "$Label created or removed an unexpected installer-owned service registration."
+    }
+}
+
+function Get-SafeConfigurationValue($Object, [string]$Name) {
+    if ($null -eq $Object -or $null -eq $Object.PSObject.Properties[$Name]) { return '' }
+    return [string]$Object.$Name
+}
+
+function Get-ConfigurationSnapshot {
+    $configPath = Join-Path $DataDir 'config\appsettings.Production.json'
+    if (-not (Test-Path -LiteralPath $configPath)) { throw 'Protected application configuration is missing.' }
+    $config = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
+    $connectionString = Get-SafeConfigurationValue $config.ConnectionStrings 'Default'
+    if ([string]::IsNullOrWhiteSpace($connectionString)) { throw 'ConnectionStrings.Default is empty.' }
+    $builder = New-Object System.Data.Common.DbConnectionStringBuilder
+    $builder.set_ConnectionString($connectionString)
+    $vendor = ''
+    if ($null -ne $config.PSObject.Properties['Vendor'] -and $null -ne $config.Vendor) {
+        $vendor = $config.Vendor | ConvertTo-Json -Depth 10 -Compress
+    }
+    return [pscustomobject]@{
+        dbHost = [string]$builder['Host']
+        dbPort = [string]$builder['Port']
+        dbDatabase = [string]$builder['Database']
+        dbUsername = [string]$builder['Username']
+        dbPassword = [string]$builder['Password']
+        jwtKey = Get-SafeConfigurationValue $config.Jwt 'Key'
+        apiUrl = Get-SafeConfigurationValue $config 'ASPNETCORE_URLS'
+        ownerCredentialHashPath = Get-SafeConfigurationValue $config.License 'OwnerCredentialHashPath'
+        licensePublicKey = Get-SafeConfigurationValue $config.License 'PublicKeyPem'
+        licenseProductName = Get-SafeConfigurationValue $config.License 'ProductName'
+        licenseWarningDays = Get-SafeConfigurationValue $config.License 'WarningDays'
+        licenseGraceDays = Get-SafeConfigurationValue $config.License 'GraceDays'
+        licenseHardwareId = Get-SafeConfigurationValue $config.License 'HardwareId'
+        licenseAllowRemoteSignup = Get-SafeConfigurationValue $config.License 'AllowRemoteSignup'
+        vendor = $vendor
+        deviceCredentialKeyPath = Get-SafeConfigurationValue $config.Security 'DeviceCredentialKeyPath'
+        employeePhotoPath = Get-SafeConfigurationValue $config.EmployeePhotoStorage 'Path'
+        attendanceSnapshotPath = Get-SafeConfigurationValue $config.AttendanceSnapshotStorage 'Path'
+    }
+}
+
+function Assert-ConfigurationSnapshotEqual($Before, $After, [string]$Label) {
+    $beforeJson = $Before | ConvertTo-Json -Depth 8 -Compress
+    $afterJson = $After | ConvertTo-Json -Depth 8 -Compress
+    if ($beforeJson -ne $afterJson) { throw "$Label changed installer-managed configuration values." }
+}
+
+function Get-SecretFingerprints {
+    $result = @{}
+    foreach ($name in @('database-password.txt', 'jwt.key', 'device-credentials.key', 'owner-credential.hash', 'postgres-superuser.txt')) {
+        $result[$name] = Get-FileFingerprint (Join-Path $DataDir ('secrets\' + $name))
+    }
+    return $result
+}
+
+function Assert-SecretFingerprintsEqual([hashtable]$Before, [string]$Label) {
+    foreach ($name in $Before.Keys) {
+        $path = Join-Path $DataDir ('secrets\' + $name)
+        if ((Get-FileFingerprint $path) -ne $Before[$name]) { throw "$Label changed protected credential material: $name" }
+    }
+}
+
 function Get-AppPort {
     $urlFile = Join-Path $DataDir 'install-url.txt'
     if (-not (Test-Path $urlFile)) { throw 'install-url.txt is missing.' }
@@ -222,6 +350,20 @@ function Assert-PreUpgradeBackup {
     $list = & (Join-Path $AppDir 'PostgreSQL\pgsql\bin\pg_restore.exe') --list $dump
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($list | Out-String))) { throw 'Pre-upgrade backup failed pg_restore --list verification.' }
     Record 'pre-upgrade-backup' PASS $manifest.dumpFile
+    return [pscustomobject]@{
+        ManifestPath = $manifestFile.FullName
+        DumpPath = $dump
+        DumpSha256 = ([string]$manifest.dumpSha256).ToLowerInvariant()
+        DumpBytes = [long]$manifest.dumpBytes
+    }
+}
+
+function Get-LatestInstallLog([datetime]$Since) {
+    $installLog = Get-ChildItem -LiteralPath (Join-Path $DataDir 'logs') -Filter 'install-*.log' -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -ge $Since.AddSeconds(-10) } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($null -eq $installLog) { throw 'Installer did not write an install log.' }
+    return $installLog.FullName
 }
 
 function Invoke-Install([string]$Label, [string]$Tasks = 'desktopicon', [switch]$ExpectFailure) {
@@ -243,15 +385,13 @@ function Invoke-Install([string]$Label, [string]$Tasks = 'desktopicon', [switch]
     Write-Host "[EXIT] $Label code=$($proc.ExitCode)"
     if ($ExpectFailure) {
         if ($proc.ExitCode -eq 0) { throw "$Label succeeded but a failure was required." }
-        $installLog = Get-ChildItem -LiteralPath (Join-Path $DataDir 'logs') -Filter 'install-*.log' -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -ge $started.AddSeconds(-10) } |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if ($null -eq $installLog) { throw "$Label did not write an installer log." }
+        $installLog = Get-LatestInstallLog $started
         Record $Label PASS "expected exit $($proc.ExitCode)"
-        return $installLog.FullName
+        return $installLog
     }
     if ($proc.ExitCode -ne 0) { throw "$Label installer exit code $($proc.ExitCode). Setup log: $log" }
     Record $Label PASS "exit 0"
+    return (Get-LatestInstallLog $started)
 }
 
 function Test-Application([string]$Label) {
@@ -426,7 +566,7 @@ try {
     Write-Host '[START] Test environment cleanup'
     Cleanup-TestEnvironment
     Write-Host '[DONE] Test environment cleanup'
-    Invoke-Install 'fresh-install'
+    $null = Invoke-Install 'fresh-install'
     Test-Application 'fresh'
     Assert-Shortcuts
     Assert-NetworkMode 'fresh' 'localhost'
@@ -441,11 +581,11 @@ try {
     Set-Content -LiteralPath $photoMarker -Value 'preserve-me' -Encoding ASCII
     Set-Content -LiteralPath $snapshotMarker -Value 'preserve-me' -Encoding ASCII
 
-    Invoke-Install 'repair-install' 'desktopicon,firewall'
+    $null = Invoke-Install 'repair-install' 'desktopicon,firewall'
     Test-Application 'repair'
     Assert-NetworkMode 'repair' 'lan'
     Assert-Database 'repair'
-    Assert-PreUpgradeBackup
+    $null = Assert-PreUpgradeBackup
     $port = Get-AppPort
     $loginBody = @{ username = $script:AdminUser; password = $script:AdminPassword } | ConvertTo-Json
     $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
@@ -454,18 +594,42 @@ try {
     if ((Get-Content -LiteralPath $photoMarker -Raw).Trim() -ne 'preserve-me') { throw 'Repair did not preserve the employee photo storage marker.' }
     Record 'repair-preserves-activation-and-admin' PASS
 
-    Invoke-Install 'repair-install-repeat' 'desktopicon,firewall'
+    $servicesBeforeRepeat = Get-AttendanceServiceStateSnapshot
+    $configurationBeforeRepeat = Get-ConfigurationSnapshot
+    $secretsBeforeRepeat = Get-SecretFingerprints
+
+    $null = Invoke-Install 'repair-install-repeat' 'desktopicon,firewall'
     Test-Application 'repair-repeat'
     Assert-NetworkMode 'repair-repeat' 'lan'
     Assert-Database 'repair-repeat'
-    Assert-PreUpgradeBackup
+    $baselineBackup = Assert-PreUpgradeBackup
     Assert-LicenseState 'repair-repeat' (Get-AppPort)
     if ((Get-Content -LiteralPath $photoMarker -Raw).Trim() -ne 'preserve-me') { throw 'Repeated repair did not preserve the employee photo storage marker.' }
+    if ((Get-Content -LiteralPath $snapshotMarker -Raw).Trim() -ne 'preserve-me') { throw 'Repeated repair did not preserve the attendance snapshot marker.' }
+    $servicesAfterRepeat = Get-AttendanceServiceStateSnapshot
+    Assert-AttendanceServiceStatePreserved $servicesBeforeRepeat $servicesAfterRepeat 'Repeated repair'
+    Record 'repair-repeat-preserves-service-registrations' PASS
+    $configurationAfterRepeat = Get-ConfigurationSnapshot
+    Assert-ConfigurationSnapshotEqual $configurationBeforeRepeat $configurationAfterRepeat 'Repeated repair'
+    Record 'repair-repeat-preserves-configuration' PASS
+    Assert-SecretFingerprintsEqual $secretsBeforeRepeat 'Repeated repair'
+    Record 'repair-repeat-preserves-credentials' PASS
     Record 'repair-repeat-preserves-data-and-license' PASS
 
     # A failed pre-upgrade backup must stop the run before the migration stage.
     $backupDir = Join-Path $DataDir 'backups\pre-upgrade'
     $savedBackupDir = Join-Path $DataDir ('backups\acceptance-pre-upgrade-' + [Guid]::NewGuid().ToString('N'))
+    $servicesBeforeFailure = Get-AttendanceServiceStateSnapshot
+    $secretsBeforeFailure = Get-SecretFingerprints
+    $configurationFilesBeforeFailure = @{}
+    $configurationFilePaths = @(
+        (Join-Path $DataDir 'config\appsettings.Production.json'),
+        (Join-Path $AppDir 'Api\appsettings.Production.json'),
+        (Join-Path $AppDir 'Worker\appsettings.Production.json')
+    )
+    foreach ($configFilePath in $configurationFilePaths) {
+        $configurationFilesBeforeFailure[$configFilePath] = Get-FileFingerprint $configFilePath
+    }
     Move-Item -LiteralPath $backupDir -Destination $savedBackupDir -Force
     try {
         Set-Content -LiteralPath $backupDir -Value 'acceptance backup failure' -Encoding ASCII
@@ -481,6 +645,17 @@ try {
         }
         Record 'backup-failure-rejects-invalid-path' PASS
         Record 'backup-failure-blocks-migrations' PASS
+        $servicesAfterFailure = Get-AttendanceServiceStateSnapshot
+        Assert-AttendanceServiceStatePreserved $servicesBeforeFailure $servicesAfterFailure 'Failed repair'
+        Record 'backup-failure-preserves-service-registrations' PASS
+        Assert-FilesUnchanged $configurationFilesBeforeFailure 'Failed repair'
+        Record 'backup-failure-preserves-configuration' PASS
+        Assert-SecretFingerprintsEqual $secretsBeforeFailure 'Failed repair'
+        Record 'backup-failure-preserves-activation-material' PASS
+        Assert-Database 'backup-failure'
+        if ((Get-Content -LiteralPath $photoMarker -Raw).Trim() -ne 'preserve-me') { throw 'Failed repair did not preserve the employee photo storage marker.' }
+        if ((Get-Content -LiteralPath $snapshotMarker -Raw).Trim() -ne 'preserve-me') { throw 'Failed repair did not preserve the attendance snapshot marker.' }
+        Record 'backup-failure-preserves-data' PASS
     } finally {
         Write-Host '[START] Restore pre-upgrade backup directory'
 
@@ -518,49 +693,92 @@ try {
             throw 'Pre-upgrade backup directory restoration failed.'
         }
 
-        Assert-PreUpgradeBackup
+        $null = Assert-PreUpgradeBackup
+        if (-not (Test-Path -LiteralPath $baselineBackup.DumpPath)) { throw 'Original pre-upgrade dump was not restored.' }
+        if ((Get-FileFingerprint $baselineBackup.DumpPath) -ne $baselineBackup.DumpSha256) { throw 'Original pre-upgrade dump changed during failure injection.' }
         Record 'backup-failure-cleanup-restored' PASS
     }
 
     # Controlled interrupted-configuration recovery: preserve the protected database password/state but remove the
     # master config, then let the installer rebuild it without changing roles, passwords or customer data.
+    $servicesBeforeRecovery = Get-AttendanceServiceStateSnapshot
+    $secretsBeforeRecovery = Get-SecretFingerprints
+    $configurationBeforeRecovery = Get-ConfigurationSnapshot
     Stop-Service -Name 'AttendanceSystemApi' -Force -ErrorAction Stop
     Stop-Service -Name 'AttendanceSystemWorker' -Force -ErrorAction Stop
     $configPath = Join-Path $DataDir 'config\appsettings.Production.json'
     Move-Item -LiteralPath $configPath -Destination ($configPath + '.removed-for-recovery-test') -Force
-    Invoke-Install 'recovery-install' 'desktopicon,firewall'
+    $recoveryLog = Invoke-Install 'recovery-install' 'desktopicon,firewall'
     Test-Application 'recovery'
     Assert-Database 'recovery'
     $port = Get-AppPort
     $login = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/auth/login" -Method Post -ContentType 'application/json' -Body $loginBody -TimeoutSec 20 -ErrorAction Stop
     if ([string]::IsNullOrWhiteSpace([string]$login.token)) { throw 'Recovery did not preserve activation/admin state.' }
+    Assert-LicenseState 'recovery' $port
+    $servicesAfterRecovery = Get-AttendanceServiceStateSnapshot
+    Assert-AttendanceServiceStatePreserved $servicesBeforeRecovery $servicesAfterRecovery 'Recovery install'
+    Record 'recovery-preserves-service-registrations' PASS
+    $configurationAfterRecovery = Get-ConfigurationSnapshot
+    Assert-ConfigurationSnapshotEqual $configurationBeforeRecovery $configurationAfterRecovery 'Recovery install'
+    Record 'recovery-preserves-configuration' PASS
+    Assert-SecretFingerprintsEqual $secretsBeforeRecovery 'Recovery install'
+    Record 'recovery-preserves-credentials' PASS
+    if ((Get-Content -LiteralPath $photoMarker -Raw).Trim() -ne 'preserve-me') { throw 'Recovery did not preserve the employee photo storage marker.' }
+    if ((Get-Content -LiteralPath $snapshotMarker -Raw).Trim() -ne 'preserve-me') { throw 'Recovery did not preserve the attendance snapshot marker.' }
     Record 'recovery-preserves-data' PASS
+    $recoveryText = Get-Content -LiteralPath $recoveryLog -Raw
+    if ($recoveryText -notmatch 'recovered installer-managed settings from the existing API production configuration') {
+        throw 'Recovery did not use the preserved API production configuration as its trusted recovery source.'
+    }
+    $null = Assert-PreUpgradeBackup
+    if (-not (Test-Path -LiteralPath $baselineBackup.DumpPath)) { throw 'Recovery removed the captured pre-upgrade backup.' }
+    if ((Get-FileFingerprint $baselineBackup.DumpPath) -ne $baselineBackup.DumpSha256) { throw 'Recovery changed the captured pre-upgrade backup.' }
+    Record 'recovery-preserves-existing-backup' PASS
 
     $uninstaller = Join-Path $AppDir 'unins000.exe'
     if (-not (Test-Path $uninstaller)) { throw 'Uninstaller is missing.' }
-    Write-Host '[START] Uninstall'
-    $un = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru
-    $deadline = (Get-Date).AddMinutes(5)
-    while (-not $un.WaitForExit(15000)) {
-        Write-Host "[RUNNING] Uninstall PID=$($un.Id)"
-        if ((Get-Date) -ge $deadline) {
-            & taskkill.exe /PID $un.Id /T /F | Out-Null
-            throw 'Uninstall timed out after 5 minutes.'
+    $appFirewallRules = @(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Attendance System API*' })
+    if ($appFirewallRules.Count -eq 0) { throw 'Installer-owned API firewall rule was not present before uninstall.' }
+    $sentinelName = 'AttendanceSystemAcceptanceSentinel-' + [Guid]::NewGuid().ToString('N')
+    New-NetFirewallRule -Name $sentinelName -DisplayName 'Acceptance Unrelated Firewall Sentinel' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 65530 -Profile Private -ErrorAction Stop | Out-Null
+    try {
+        Write-Host '[START] Uninstall'
+        $un = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru
+        $deadline = (Get-Date).AddMinutes(5)
+        while (-not $un.WaitForExit(15000)) {
+            Write-Host "[RUNNING] Uninstall PID=$($un.Id)"
+            if ((Get-Date) -ge $deadline) {
+                & taskkill.exe /PID $un.Id /T /F | Out-Null
+                throw 'Uninstall timed out after 5 minutes.'
+            }
         }
+        $un.Refresh()
+        if ($un.ExitCode -ne 0) { throw "Uninstaller exit code $($un.ExitCode)." }
+        foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
+            if ($null -ne (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw "Service $name was not removed by uninstall." }
+        }
+        Record 'uninstall-removes-services' PASS
+        if (@(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Attendance System API*' }).Count -gt 0) {
+            throw 'Uninstall did not remove installer-owned API firewall rules.'
+        }
+        Record 'uninstall-removes-firewall-rules' PASS
+        if ($null -eq (Get-NetFirewallRule -Name $sentinelName -ErrorAction SilentlyContinue)) {
+            throw 'Uninstall removed an unrelated firewall rule.'
+        }
+        Record 'uninstall-preserves-unrelated-firewall-rules' PASS
+        if (-not (Test-Path (Join-Path $DataDir 'PostgreSQL\data\PG_VERSION'))) { throw 'Uninstall removed the PostgreSQL data directory.' }
+        if (-not (Test-Path (Join-Path $DataDir 'config\appsettings.Production.json'))) { throw 'Uninstall removed protected customer configuration.' }
+        if (-not (Test-Path (Join-Path $DataDir 'secrets\owner-credential.hash'))) { throw 'Uninstall removed activation state.' }
+        Record 'uninstall-preserves-activation' PASS
+        if (-not (Test-Path $photoMarker)) { throw 'Uninstall removed an employee photo storage marker.' }
+        if (-not (Test-Path $snapshotMarker)) { throw 'Uninstall removed an attendance snapshot storage marker.' }
+        if (-not (Test-Path (Join-Path $DataDir 'backups\pre-upgrade'))) { throw 'Uninstall removed pre-upgrade backups.' }
+        Record 'uninstall-preserves-backups' PASS
+        Record 'uninstall-preserves-data' PASS
+        Record 'acceptance' PASS
+    } finally {
+        Remove-NetFirewallRule -Name $sentinelName -ErrorAction SilentlyContinue
     }
-    $un.Refresh()
-    if ($un.ExitCode -ne 0) { throw "Uninstaller exit code $($un.ExitCode)." }
-    foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker', 'AttendanceSystemPostgres')) {
-        if ($null -ne (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw "Service $name was not removed by uninstall." }
-    }
-    if (-not (Test-Path (Join-Path $DataDir 'PostgreSQL\data\PG_VERSION'))) { throw 'Uninstall removed the PostgreSQL data directory.' }
-    if (-not (Test-Path (Join-Path $DataDir 'config\appsettings.Production.json'))) { throw 'Uninstall removed protected customer configuration.' }
-    if (-not (Test-Path (Join-Path $DataDir 'secrets\owner-credential.hash'))) { throw 'Uninstall removed activation state.' }
-    if (-not (Test-Path $photoMarker)) { throw 'Uninstall removed an employee photo storage marker.' }
-    if (-not (Test-Path $snapshotMarker)) { throw 'Uninstall removed an attendance snapshot storage marker.' }
-    if (-not (Test-Path (Join-Path $DataDir 'backups\pre-upgrade'))) { throw 'Uninstall removed pre-upgrade backups.' }
-    Record 'uninstall-preserves-data' PASS
-    Record 'acceptance' PASS
 } catch {
     $exitCode = 1
     Record 'acceptance' FAIL ([string]$_.Exception.Message)

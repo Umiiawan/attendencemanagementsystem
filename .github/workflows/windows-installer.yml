@@ -88,7 +88,7 @@ jobs:
       - name: Validate installer PowerShell syntax and H08.1 policies
         shell: pwsh
         run: |
-          foreach ($file in @('installer/windows/Install-AttendanceSystem.ps1','installer/windows/InstallerIntegrity.ps1','installer/windows/Test-InstallerIntegrity.ps1','installer/windows/Test-AttendanceSystemInstaller.ps1','installer/windows/Uninstall-AttendanceSystem.ps1','installer/windows/Prepare-AttendanceSystem.ps1','installer/build-installer.ps1')) {
+          foreach ($file in @('installer/windows/Install-AttendanceSystem.ps1','installer/windows/InstallerIntegrity.ps1','installer/windows/InstallerServices.ps1','installer/windows/Test-InstallerIntegrity.ps1','installer/windows/Test-InstallerServiceIdentity.ps1','installer/windows/Test-InstallerServiceLifecycle.ps1','installer/windows/Test-InstallerConfigurationRecovery.ps1','installer/windows/Test-AttendanceSystemInstaller.ps1','installer/windows/Uninstall-AttendanceSystem.ps1','installer/windows/Prepare-AttendanceSystem.ps1','installer/build-installer.ps1')) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$errors) | Out-Null
@@ -99,6 +99,16 @@ jobs:
             if ($installer -notmatch [regex]::Escape($required)) { throw "Installer helper is missing expected H08.1 behavior: $required" }
           }
           if ($installer -match 'Get-FileHash') { throw 'Installer helper must not depend on Get-FileHash.' }
+          if ($installer -match 'Remove-ServiceIfPresent') { throw 'Installer helper must not delete existing service registrations.' }
+          $services = Get-Content 'installer/windows/InstallerServices.ps1' -Raw
+          if ($services -match '(?i)sc\.exe\s+delete') { throw 'Installer service helper must not delete service registrations.' }
+          if ($services -match 'IndexOf\(\$ExpectedExecutable') { throw 'Installer service helper must use exact executable identity, not substring matching.' }
+          if ($services -notmatch 'Test-AttendanceWindowsPathEqual') { throw 'Installer service helper is missing normalized Windows path comparison.' }
+          if ($installer -notmatch 'Ensure-AttendanceService') { throw 'Installer helper is missing non-destructive service registration logic.' }
+          if ($installer -notmatch 'Assert-AttendancePostgresServiceRegistration') { throw 'Installer helper is missing PostgreSQL service command-line validation.' }
+          $inno = Get-Content 'installer/AttendanceSystem.iss' -Raw
+          if ($inno -notmatch 'appsettings\.Production\.template\.json') { throw 'Inno Setup must install packaged production configuration as a template.' }
+          if ($inno -notmatch 'Excludes: "appsettings\.Production\.json"') { throw 'Inno Setup must not overwrite effective production configuration during repair.' }
 
       - name: Verify installer SHA-256 helper (Windows PowerShell 5.1)
         shell: powershell
@@ -111,6 +121,42 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & ./installer/windows/Test-InstallerIntegrity.ps1
+
+      - name: Verify installer configuration recovery (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/windows/Test-InstallerConfigurationRecovery.ps1
+
+      - name: Verify installer configuration recovery (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/windows/Test-InstallerConfigurationRecovery.ps1
+
+      - name: Verify installer service executable identity (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/windows/Test-InstallerServiceIdentity.ps1
+
+      - name: Verify installer service executable identity (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/windows/Test-InstallerServiceIdentity.ps1
+
+      - name: Verify non-destructive service helper (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/windows/Test-InstallerServiceLifecycle.ps1
+
+      - name: Verify non-destructive service helper (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./installer/windows/Test-InstallerServiceLifecycle.ps1
 
       - name: Verify offline PostgreSQL and VC++ payload hashes
         shell: pwsh
