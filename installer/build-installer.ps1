@@ -117,6 +117,8 @@ try {
   }
   $skiaNative = @(Get-ChildItem -Path 'publish' -Recurse -File -Filter 'libSkiaSharp.dll' -ErrorAction SilentlyContinue)
   if ($skiaNative.Count -eq 0) { throw 'Refusing to build: the SkiaSharp Windows native library (libSkiaSharp.dll) is missing from the publish output.' }
+  $nonWindowsSkia = @(Get-ChildItem -Path 'publish' -Recurse -File -Include 'libSkiaSharp.so','libSkiaSharp.dylib' -ErrorAction SilentlyContinue)
+  if ($nonWindowsSkia.Count -gt 0) { throw "Refusing to build: non-Windows SkiaSharp native libraries were published: $($nonWindowsSkia.FullName -join ', ')" }
   $devSettings = @(Get-ChildItem -Path 'publish' -Recurse -File -Filter 'appsettings.Development.json' -ErrorAction SilentlyContinue)
   if ($devSettings.Count -gt 0) { throw "Refusing to build: development configuration was published: $($devSettings.FullName -join ', ')" }
   $mutableFolders = @(Get-ChildItem -Path 'publish' -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('employee_photos','attendance_snapshots','backups','logs') })

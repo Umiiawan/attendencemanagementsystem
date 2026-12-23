@@ -14,6 +14,7 @@
     <PackageReference Include="SkiaSharp" Version="2.88.8" />
     <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="2.88.8" />
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="2.88.8" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.8" />
     <ProjectReference Include="..\AttendanceSystem.Application\AttendanceSystem.Application.csproj" />
     <ProjectReference Include="..\AttendanceSystem.DAL\AttendanceSystem.DAL.csproj" />
     <ProjectReference Include="..\AttendanceSystem.Realtime\AttendanceSystem.Realtime.csproj" />

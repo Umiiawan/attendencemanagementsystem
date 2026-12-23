@@ -15,7 +15,7 @@ included in the corresponding NuGet/npm packages and are available from the upst
 | AspNetCore.HealthChecks.NpgSql | Apache-2.0 | https://github.com/Xabaril/AspNetCore.Diagnostics.HealthChecks |
 | System.CommandLine | MIT | https://github.com/dotnet/command-line-api |
 | Microsoft.AspNetCore.Authentication.JwtBearer | MIT | https://github.com/dotnet/aspnetcore |
-| SkiaSharp / SkiaSharp.NativeAssets.Win32 / SkiaSharp.NativeAssets.macOS | MIT | https://github.com/mono/SkiaSharp |
+| SkiaSharp / SkiaSharp.NativeAssets.Win32 / SkiaSharp.NativeAssets.macOS / SkiaSharp.NativeAssets.Linux.NoDependencies | MIT | https://github.com/mono/SkiaSharp |
 
 ## Frontend
 

@@ -13,6 +13,7 @@ The installer does not download dependencies at customer install time.
 | Microsoft Visual C++ 2015-2022 x64 runtime | `VC_redist.x64.exe` (bundled offline) | VC++ native runtime dependencies | Microsoft redistributable terms |
 | SkiaSharp | 2.88.8 | Image decode/validation/thumbnails | MIT; `libSkiaSharp.dll` from `SkiaSharp.NativeAssets.Win32` 2.88.8 |
 | SkiaSharp.NativeAssets.Win32 | 2.88.8 | Windows native Skia library | MIT |
+| SkiaSharp.NativeAssets.Linux.NoDependencies | 2.88.8 | Linux x64 CI/integration test native library; excluded from Windows publish | MIT |
 | BCrypt.Net-Next | 4.0.3 | Password/owner verifier hashing | MIT-style package license; included in notices |
 | Npgsql / EF Core PostgreSQL provider | 8.0.x / 8.0.10 | PostgreSQL access and migrations | PostgreSQL License / MIT; included in notices |
 | Serilog packages | 8.x / 6.x | Logging | Apache-2.0 |
@@ -47,8 +48,8 @@ required executable names, forbidden vendor/private material, and mutable-direct
 
 ## Local H08.1 packaging evidence (macOS cross-publish, not execution)
 
-- Publish candidate: `release/h081/windows-publish/{api,worker,setup}`; API 127,945,310 bytes/373 files,
-  Worker 124,147,320 bytes/362 files, Setup 123,490,992 bytes/348 files.
+- Publish candidate: `release/h081/windows-publish/{api,worker,setup}`; API 127,945,902 bytes/373 files,
+  Worker 124,147,912 bytes/362 files, Setup 123,491,584 bytes/348 files.
 - Per-file checksums: `release/h081/windows-publish/SHA256SUMS.txt`.
 - Preflight manifest: `release/h081/build-manifest.json`.
 - Verified `libSkiaSharp.dll` in all three publishes, no development settings, no `.lic`, and no customer

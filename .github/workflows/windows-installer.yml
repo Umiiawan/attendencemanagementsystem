@@ -46,6 +46,21 @@ jobs:
           npm run build
       - name: Backend build
         run: dotnet build AttendanceSystem.sln -c Release
+      - name: Verify Linux x64 SkiaSharp native asset
+        run: |
+          for dir in tests/AttendanceSystem.IntegrationTests/bin/Release/net8.0 tests/AttendanceSystem.UnitTests/bin/Release/net8.0; do
+            lib="$(find "$dir" -path '*/runtimes/linux-x64/native/libSkiaSharp.so' -print -quit)"
+            if [ -z "$lib" ]; then
+              echo "libSkiaSharp.so missing from $dir" >&2
+              exit 1
+            fi
+            echo "Native library: $lib"
+            if ldd "$lib" | grep -q 'not found'; then
+              ldd "$lib"
+              exit 1
+            fi
+          done
+
       - name: Unit tests
         run: dotnet test tests/AttendanceSystem.UnitTests -c Release --no-build
       - name: Integration tests

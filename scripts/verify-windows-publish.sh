@@ -30,6 +30,7 @@ for file in api/AttendanceSystem.Api.exe worker/AttendanceSystem.Worker.exe setu
   [ -f "$OUT/$file" ] || { echo "Missing published file: $file" >&2; exit 1; }
 done
 find "$OUT" -type f -iname 'libSkiaSharp.dll' | grep -q . || { echo 'libSkiaSharp.dll missing from Windows publish' >&2; exit 1; }
+if find "$OUT" -type f \( -iname 'libSkiaSharp.so' -o -iname 'libSkiaSharp.dylib' \) | grep -q .; then echo 'Non-Windows SkiaSharp native assets were published' >&2; exit 1; fi
 find "$OUT" -type f -iname 'appsettings.Development.json' | grep -q . && { echo 'Development settings were published' >&2; exit 1; }
 find "$OUT" -type d \( -name employee_photos -o -name attendance_snapshots -o -name backups -o -name logs \) | grep -q . && { echo 'Mutable data directories were published' >&2; exit 1; }
 find "$OUT" -type f \( -name '*.lic' -o -name 'private*.pem' \) | grep -q . && { echo 'Private/license material was published' >&2; exit 1; }
