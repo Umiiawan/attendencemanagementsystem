@@ -1,6 +1,4 @@
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using AttendanceSystem.Application.Common.Network;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -11,30 +9,24 @@ namespace AttendanceSystem.Api.Controllers;
 [Route("api/v1/devices/network")]
 public class NetworkDiagnosticsController : ControllerBase
 {
+    private readonly INetworkInterfaceMonitor _interfaces;
+
+    public NetworkDiagnosticsController(INetworkInterfaceMonitor interfaces) => _interfaces = interfaces;
+
     [HttpGet("interfaces")]
     [Authorize(Policy = "AdminOnly")]
     public IActionResult GetInterfaces()
-    {
-        var interfaces = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(ni => ni.OperationalStatus == OperationalStatus.Up)
-            .Select(ni => new NetworkInterfaceInfo(ni))
-            .Where(info => info.IsEthernet || info.IsWifi)
-            .Select(info => new NetworkInterfaceView(info.Id, info.Name, info.Description, info.Status.ToString(),
-                info.IsEthernet, info.IsWifi, info.IsActive, info.IPv4Addresses.Select(address => address.ToString()).ToList(),
-                info.IPv4SubnetMasks, info.IPv4PrefixLengths, info.Gateways.Select(gateway => gateway.ToString()).ToList()))
-            .ToArray();
-
-        return Ok(interfaces);
-    }
+        => Ok(EligibleInterfaces().Select(ToView).ToArray());
 
     [HttpPost("diagnose")]
     [Authorize(Policy = "AdminOnly")]
     public IActionResult Diagnose([FromBody] NetworkDiagnoseRequest request)
     {
-        var interfaces = NetworkInterface.GetAllNetworkInterfaces()
-            .Where(ni => ni.OperationalStatus == OperationalStatus.Up)
-            .Select(ni => new NetworkInterfaceInfo(ni))
-            .ToArray();
+        IPAddress? deviceAddress = null;
+        if (!string.IsNullOrWhiteSpace(request.DeviceAddress) && !IPAddress.TryParse(request.DeviceAddress, out deviceAddress))
+            return BadRequest(new { error = "DeviceAddress must be a valid IP address." });
+
+        var interfaces = EligibleInterfaces().ToArray();
 
         var selectedInterface = interfaces.FirstOrDefault(i => i.Id == request.InterfaceId);
         if (selectedInterface is null)
@@ -45,16 +37,16 @@ public class NetworkDiagnosticsController : ControllerBase
         {
             result = NetworkDiagnostics.DiagnoseDirectEthernet(
                 selectedInterface,
-                request.DeviceAddress,
+                deviceAddress,
                 request.DevicePrefixLength ?? 24);
         }
         else
         {
-            result = NetworkDiagnostics.DiagnoseSameNetwork(selectedInterface, request.DeviceAddress);
+            result = NetworkDiagnostics.DiagnoseSameNetwork(selectedInterface, deviceAddress);
         }
 
         IpRecommendation? recommendation = null;
-        if (result.Status == NetworkDiagnosticStatus.DifferentSubnet && request.DeviceAddress is not null)
+        if (result.Status == NetworkDiagnosticStatus.DifferentSubnet && deviceAddress is not null)
         {
             var otherInterfaceAddresses = interfaces
                 .Where(i => i.Id != request.InterfaceId)
@@ -63,7 +55,7 @@ public class NetworkDiagnosticsController : ControllerBase
 
             recommendation = IpRecommendationEngine.Recommend(
                 selectedInterface,
-                request.DeviceAddress,
+                deviceAddress,
                 request.DevicePrefixLength ?? 24,
                 otherInterfaceAddresses);
         }
@@ -73,13 +65,29 @@ public class NetworkDiagnosticsController : ControllerBase
             Status = result.Status.ToString(),
             result.Message,
             result.TechnicalDetails,
-            Recommendation = recommendation
+            Recommendation = recommendation is null ? null : new
+            {
+                Address = recommendation.Address.ToString(),
+                recommendation.PrefixLength,
+                recommendation.Reason,
+                recommendation.ConflictChecked,
+                recommendation.Warning
+            }
         });
     }
+
+    private IEnumerable<NetworkInterfaceInfo> EligibleInterfaces()
+        => _interfaces.GetActiveInterfaces().Where(info => info.IsEthernet || info.IsWifi);
+
+    private static NetworkInterfaceView ToView(NetworkInterfaceInfo info) => new(
+        info.Id, info.Name, info.Description, info.Status.ToString(), info.IsEthernet, info.IsWifi, info.IsActive,
+        info.IPv4Addresses.Select(address => address.ToString()).ToList(),
+        info.IPv4SubnetMasks, info.IPv4PrefixLengths,
+        info.Gateways.Select(gateway => gateway.ToString()).ToList());
 
     public record NetworkDiagnoseRequest(
         string InterfaceId,
         string ConnectionType,
-        IPAddress? DeviceAddress,
+        string? DeviceAddress,
         int? DevicePrefixLength);
 }

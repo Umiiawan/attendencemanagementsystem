@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import {
-  Wifi, Cpu, Globe, Activity, AlertTriangle,
+  Wifi, Cpu, Activity, AlertTriangle,
   History, CheckCircle, XCircle, Loader2,
   ChevronRight, Search,
   Minus, Plus,
@@ -21,6 +21,7 @@ import { Tabs } from '../../components/ui/Tabs';
 import { EmptyState, Skeleton } from '../../components/ui/primitives';
 import { formatDateTime, formatRelativeTime } from '../../lib/format';
 import { NotificationFeed } from '../notifications/components/NotificationFeed';
+import { NetworkDiscoveryPage } from '../network-discovery/NetworkDiscoveryPage';
 
 type TabId = 'overview' | 'devices' | 'discovery' | 'network' | 'sync-history' | 'notifications' | 'settings';
 
@@ -263,8 +264,7 @@ export function DeviceControlCenter() {
   const tabs: { id: TabId; label: string }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'devices', label: 'Devices' },
-    { id: 'discovery', label: 'Discover' },
-    { id: 'network', label: 'Network' },
+    ...(admin ? [{ id: 'discovery' as TabId, label: 'Discover' }, { id: 'network' as TabId, label: 'Network' }] : []),
     { id: 'sync-history', label: 'Sync History' },
     { id: 'notifications', label: 'Notifications' },
     { id: 'settings', label: 'Settings' },
@@ -285,10 +285,10 @@ export function DeviceControlCenter() {
   ] : [];
 
   const quickActions = [
-    admin ? { label: 'Add Device', icon: <Plus className="h-6 w-6" />, subtitle: 'Discover or manually register', onClick: () => setActiveTab('discovery'), adminOnly: true } : null,
-    { label: 'Network Diagnostics', icon: <Wifi className="h-6 w-6" />, subtitle: 'Fix connection issues', onClick: () => setActiveTab('network'), adminOnly: false },
-    { label: 'Sync History', icon: <History className="h-6 w-6" />, subtitle: 'Review synchronization logs', onClick: () => setActiveTab('sync-history'), adminOnly: false },
-  ].filter(Boolean) as Array<{ label: string; icon: any; subtitle: string; onClick: () => void; adminOnly: boolean }>;
+    admin ? { label: 'Add Device', icon: <Plus className="h-6 w-6" />, subtitle: 'Discover or manually register', onClick: () => setActiveTab('discovery') } : null,
+    admin ? { label: 'Network Diagnostics', icon: <Wifi className="h-6 w-6" />, subtitle: 'Fix connection issues', onClick: () => setActiveTab('network') } : null,
+    { label: 'Sync History', icon: <History className="h-6 w-6" />, subtitle: 'Review synchronization logs', onClick: () => setActiveTab('sync-history') },
+  ].filter(Boolean) as Array<{ label: string; icon: any; subtitle: string; onClick: () => void }>;
 
   return (
     <div className="device-control-center">
@@ -441,22 +441,12 @@ export function DeviceControlCenter() {
 
       {/* Discovery Tab */}
       {activeTab === 'discovery' && (
-        <Card className="p-8 text-center">
-          <Globe className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-          <h3 className="text-lg font-medium mb-2">Device Discovery</h3>
-          <p className="text-muted-foreground mb-4">Use the Network Discovery page for scanning and discovering biometric devices.</p>
-          <Button onClick={() => setActiveTab('network')}>Go to Network Diagnostics</Button>
-        </Card>
+        <NetworkDiscoveryPage embedded />
       )}
 
       {/* Network Tab */}
       {activeTab === 'network' && (
-        <Card className="p-8 text-center">
-          <Wifi className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-          <h3 className="text-lg font-medium mb-2">Network Diagnostics</h3>
-          <p className="text-muted-foreground mb-4">Use the Network Diagnostics page for interface selection, subnet analysis, and connection troubleshooting.</p>
-          <Button onClick={() => setActiveTab('network')}>Go to Network Diagnostics</Button>
-        </Card>
+        <NetworkDiscoveryPage embedded />
       )}
 
       {/* Sync History Tab */}

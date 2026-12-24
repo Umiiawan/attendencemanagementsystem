@@ -23,7 +23,7 @@ const defaultSettings: Omit<DiscoverySettings, 'updatedAt' | 'lastCompletedScanA
   periodicDiscoveryEnabled: true, periodicIntervalSeconds: 60, authorizedInterfaceIds: []
 };
 
-export function NetworkDiscoveryPage() {
+export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean }) {
   const admin = useAuthStore((s) => s.hasRole('admin'));
   const toast = useToast();
   const interfaces = useNetworkInterfaces();
@@ -37,6 +37,8 @@ export function NetworkDiscoveryPage() {
   const [form, setForm] = useState(defaultSettings);
   const [deviceAddr, setDeviceAddr] = useState('');
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
+  const [verifyingAddress, setVerifyingAddress] = useState<string | null>(null);
+  const [candidateDiagnoses, setCandidateDiagnoses] = useState<Record<string, DiagnosisResult>>({});
 
   useEffect(() => {
     if (!settings.data) return;
@@ -85,10 +87,35 @@ export function NetworkDiscoveryPage() {
     });
   }
 
+  async function verifyCandidate(candidate: NetworkCandidate) {
+    if (!candidate.interface?.id) { toast('This candidate has no interface to verify against.', 'error'); return; }
+    setVerifyingAddress(candidate.address);
+    try {
+      const result = await diagnose.mutateAsync({ interfaceId: candidate.interface.id, connectionType: 'auto', deviceAddress: candidate.address });
+      setCandidateDiagnoses((prev) => ({ ...prev, [candidate.address]: result }));
+    } catch (error) {
+      toast(getErrorMessage(error), 'error');
+    } finally {
+      setVerifyingAddress(null);
+    }
+  }
+
+  const refresh = () => { void settings.refetch(); void status.refetch(); void results.refetch(); };
+
   return (
     <div className="space-y-5">
-      <PageHeader title="Device discovery" description="Automatic and manual discovery on authorized local network interfaces. No unknown device is registered or authenticated automatically."
-        actions={<Button variant="secondary" onClick={() => { void settings.refetch(); void status.refetch(); void results.refetch(); }}><RefreshCw size={15} />Refresh</Button>} />
+      {embedded ? (
+        <header className="flex flex-wrap items-end justify-between gap-3 pb-1">
+          <div>
+            <p className="text-sm text-slate-500">Automatic and manual discovery on authorized local network interfaces. No unknown device is registered or authenticated automatically.</p>
+            <h2 className="mt-1 text-xl font-semibold tracking-tight text-ink">Device discovery</h2>
+          </div>
+          <Button variant="secondary" onClick={refresh}><RefreshCw size={15} />Refresh</Button>
+        </header>
+      ) : (
+        <PageHeader title="Device discovery" description="Automatic and manual discovery on authorized local network interfaces. No unknown device is registered or authenticated automatically."
+          actions={<Button variant="secondary" onClick={refresh}><RefreshCw size={15} />Refresh</Button>} />
+      )}
 
       <div className="grid gap-4 xl:grid-cols-[1.15fr_.85fr]">
         <Card>
@@ -164,20 +191,32 @@ export function NetworkDiscoveryPage() {
                     <tr><th className="px-2 py-2">Address</th><th className="px-2 py-2">Port</th><th className="px-2 py-2">Protocol</th><th className="px-2 py-2">Interface</th><th className="px-2 py-2">Classification</th><th className="px-2 py-2" /></tr>
                   </thead>
                   <tbody>
-                    {candidates.map((c: NetworkCandidate) => (
-                      <tr key={`${c.address}:${c.port}:${c.protocol}`} className="border-b border-line/70">
-                        <td className="px-2 py-2 font-medium text-ink">{c.address}</td>
-                        <td className="px-2 py-2">{c.port ?? '—'}</td>
-                        <td className="px-2 py-2">{c.protocol ?? '—'}</td>
-                        <td className="px-2 py-2">{c.interface?.name ?? '—'}</td>
-                        <td className="px-2 py-2"><StatusBadge status={c.type === 'UnverifiedBiometricCandidate' ? 'warning' : 'info'} label={c.type === 'UnverifiedBiometricCandidate' ? 'Biometric candidate — verify' : 'Unverified network candidate'} /></td>
-                        <td className="px-2 py-2 text-right">
-                          {c.type === 'UnverifiedBiometricCandidate' && c.protocol
-                            ? <Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.port ?? ''}&protocol=${encodeURIComponent(c.protocol)}`} className="text-xs font-semibold text-accent">Register device</Link>
-                            : <span className="text-xs text-slate-400">Open port only — not verified</span>}
-                        </td>
-                      </tr>
-                    ))}
+                    {candidates.map((c: NetworkCandidate) => {
+                      const result = candidateDiagnoses[c.address];
+                      return (
+                        <tr key={`${c.address}:${c.port}:${c.protocol}`} className="border-b border-line/70">
+                          <td className="px-2 py-2 font-medium text-ink">{c.address}</td>
+                          <td className="px-2 py-2">{c.port ?? '—'}</td>
+                          <td className="px-2 py-2">{c.protocol ?? '—'}</td>
+                          <td className="px-2 py-2">{c.interface?.name ?? '—'}</td>
+                          <td className="px-2 py-2"><StatusBadge status={c.type === 'UnverifiedBiometricCandidate' ? 'warning' : 'info'} label={c.type === 'UnverifiedBiometricCandidate' ? 'Biometric candidate — verify' : 'Network candidate'} /></td>
+                          <td className="px-2 py-2">
+                            <div className="flex items-center justify-end gap-2">
+                              <Button variant="secondary" className="px-2 py-1 text-xs" title="Network reachability check — not protocol verification" onClick={() => verifyCandidate(c)} loading={verifyingAddress === c.address} disabled={!c.interface?.id}>
+                                <ShieldCheck size={13} />Check
+                              </Button>
+                              <Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.port ?? ''}&protocol=${encodeURIComponent(c.protocol ?? '')}`} className="text-xs font-semibold text-accent" title="Manual registration — does not verify protocol compatibility">Register manually</Link>
+                            </div>
+                            {result && (
+                              <div className={`mt-1 rounded-md px-2 py-1 text-left text-xs ${result.status === 'OK' ? 'bg-emerald-50 text-emerald-700' : result.status === 'DifferentSubnet' ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700'}`}>
+                                <span className="font-semibold">{result.status}:</span> {result.message}
+                                {result.recommendation && <span className="block text-slate-500">Recommended: {result.recommendation.address}/{result.recommendation.prefixLength}</span>}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
