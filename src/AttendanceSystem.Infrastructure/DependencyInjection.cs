@@ -79,6 +79,8 @@ public static class DependencyInjection
         services.AddHostedService(provider => provider.GetRequiredService<NetworkInterfaceMonitor>());
         services.AddSingleton<IDiscoveryProvider, BoundedNetworkDiscovery>();
         services.AddSingleton<IDiscoveryCoordinator, DiscoveryCoordinator>();
+        services.AddSingleton<INeighborTableProvider, NeighborTableProvider>();
+        services.AddScoped<IKnownDeviceAddressProvider, RegisteredDeviceAddressProvider>();
         services.AddSingleton<AttendanceSystem.Infrastructure.Security.LoginAttemptLimiter>();
         services.AddSingleton<AttendanceSystem.Infrastructure.Security.ActivationRequestLimiter>();
         services.AddSingleton<AttendanceSystem.Infrastructure.Security.OwnerActivationLimiter>();

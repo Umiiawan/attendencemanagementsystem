@@ -23,6 +23,22 @@ const defaultSettings: Omit<DiscoverySettings, 'updatedAt' | 'lastCompletedScanA
   periodicDiscoveryEnabled: true, periodicIntervalSeconds: 60, authorizedInterfaceIds: []
 };
 
+function candidateBadge(type: string) {
+  switch (type) {
+    case 'UnverifiedBiometricCandidate': return <StatusBadge status="warning" label="Possible biometric" />;
+    case 'KnownRegisteredDevice': return <StatusBadge status="online" label="Registered" />;
+    case 'UnreachableKnownDevice': return <StatusBadge status="offline" label="Unreachable registered" />;
+    case 'IdentificationPending': return <StatusBadge status="pending" label="Identification pending" />;
+    default: return <StatusBadge status="unknown" label="Network candidate" />;
+  }
+}
+
+function reachabilityBadge(reachability: string) {
+  if (reachability === 'Reachable') return <StatusBadge status="online" label="Reachable" />;
+  if (reachability === 'Unreachable') return <StatusBadge status="offline" label="Unreachable" />;
+  return <StatusBadge status="unknown" label="Unknown" />;
+}
+
 export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean }) {
   const admin = useAuthStore((s) => s.hasRole('admin'));
   const toast = useToast();
@@ -39,6 +55,7 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
   const [verifyingAddress, setVerifyingAddress] = useState<string | null>(null);
   const [candidateDiagnoses, setCandidateDiagnoses] = useState<Record<string, DiagnosisResult>>({});
+  const [filter, setFilter] = useState<'all' | 'biometric' | 'registered' | 'unreachable'>('all');
 
   useEffect(() => {
     if (!settings.data) return;
@@ -61,6 +78,14 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
   const isScanning = status.data?.state === 'Scanning';
   const candidates = results.data ?? [];
   const selectedLive = (interfaces.data ?? []).filter((ni) => selected.has(ni.id));
+  const filteredCandidates = candidates.filter((candidate) => {
+    switch (filter) {
+      case 'biometric': return candidate.type === 'UnverifiedBiometricCandidate';
+      case 'registered': return candidate.type === 'KnownRegisteredDevice' || candidate.type === 'UnreachableKnownDevice';
+      case 'unreachable': return candidate.reachability === 'Unreachable' || candidate.type === 'UnreachableKnownDevice';
+      default: return true;
+    }
+  });
 
   async function save() {
     if (form.periodicIntervalSeconds < 10 || form.periodicIntervalSeconds > 3600) {
@@ -172,6 +197,17 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
             <Button onClick={scan} disabled={!admin || isScanning || selectedLive.length === 0}><Radar size={15} />{isScanning ? 'Scanning…' : 'Scan devices'}</Button>
             {isScanning && <Button variant="secondary" loading={cancelScan.isPending} onClick={() => cancelScan.mutate(undefined)}>Cancel scan</Button>}
             <span className="text-xs text-slate-500">Selected interfaces: {selectedLive.length}</span>
+            <select
+              value={filter}
+              onChange={(event) => setFilter(event.target.value as typeof filter)}
+              className="ml-auto min-w-[190px] rounded border px-3 py-2 text-sm bg-background"
+              aria-label="Filter candidates"
+            >
+              <option value="all">All candidates</option>
+              <option value="biometric">Possible biometric</option>
+              <option value="registered">Previously registered</option>
+              <option value="unreachable">Unreachable</option>
+            </select>
           </div>
           {status.data && (
             <div className="rounded-xl border border-line p-3">
@@ -183,23 +219,35 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
               {(isScanning || status.data.state === 'Completed') && <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-accent transition-all" style={{ width: `${Math.min(status.data.progress, 100)}%` }} /></div>}
             </div>
           )}
-          {!candidates.length ? <EmptyState title="No discovered candidates" description={isScanning ? 'Scan in progress…' : 'Run a scan on authorized interfaces to look for local network candidates.'} />
+          {!filteredCandidates.length ? <EmptyState title={candidates.length ? 'No candidates match this filter' : 'No discovered candidates'} description={isScanning ? 'Scan in progress…' : 'Run a scan on authorized interfaces to look for local network candidates.'} />
             : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[760px] text-left text-sm">
+                <table className="w-full min-w-[980px] text-left text-sm">
                   <thead className="border-b border-line text-xs uppercase tracking-wide text-slate-500">
-                    <tr><th className="px-2 py-2">Address</th><th className="px-2 py-2">Port</th><th className="px-2 py-2">Protocol</th><th className="px-2 py-2">Interface</th><th className="px-2 py-2">Classification</th><th className="px-2 py-2" /></tr>
+                    <tr>
+                      <th className="px-2 py-2">Address</th>
+                      <th className="px-2 py-2">MAC</th>
+                      <th className="px-2 py-2">Open ports</th>
+                      <th className="px-2 py-2">Reachability</th>
+                      <th className="px-2 py-2">Interface</th>
+                      <th className="px-2 py-2">Classification</th>
+                      <th className="px-2 py-2" />
+                    </tr>
                   </thead>
                   <tbody>
-                    {candidates.map((c: NetworkCandidate) => {
+                    {filteredCandidates.map((c: NetworkCandidate) => {
                       const result = candidateDiagnoses[c.address];
                       return (
                         <tr key={`${c.address}:${c.port}:${c.protocol}`} className="border-b border-line/70">
-                          <td className="px-2 py-2 font-medium text-ink">{c.address}</td>
-                          <td className="px-2 py-2">{c.port ?? '—'}</td>
-                          <td className="px-2 py-2">{c.protocol ?? '—'}</td>
+                          <td className="px-2 py-2">
+                            <div className="font-medium text-ink">{c.address}</div>
+                            {c.subnet && <div className="text-xs text-slate-500">{c.subnet}</div>}
+                          </td>
+                          <td className="px-2 py-2 font-mono text-xs">{c.macAddress ?? '—'}</td>
+                          <td className="px-2 py-2">{c.observedOpenPorts?.length ? c.observedOpenPorts.join(', ') : '—'}</td>
+                          <td className="px-2 py-2">{reachabilityBadge(c.reachability)}</td>
                           <td className="px-2 py-2">{c.interface?.name ?? '—'}</td>
-                          <td className="px-2 py-2"><StatusBadge status={c.type === 'UnverifiedBiometricCandidate' ? 'warning' : 'info'} label={c.type === 'UnverifiedBiometricCandidate' ? 'Biometric candidate — verify' : 'Network candidate'} /></td>
+                          <td className="px-2 py-2">{candidateBadge(c.type)}</td>
                           <td className="px-2 py-2">
                             <div className="flex items-center justify-end gap-2">
                               <Button variant="secondary" className="px-2 py-1 text-xs" title="Network reachability check — not protocol verification" onClick={() => verifyCandidate(c)} loading={verifyingAddress === c.address} disabled={!c.interface?.id}>
@@ -213,6 +261,7 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
                                 {result.recommendation && <span className="block text-slate-500">Recommended: {result.recommendation.address}/{result.recommendation.prefixLength}</span>}
                               </div>
                             )}
+                            {c.suggestedAction && !result && <div className="mt-1 text-left text-xs text-slate-500">{c.suggestedAction}</div>}
                           </td>
                         </tr>
                       );

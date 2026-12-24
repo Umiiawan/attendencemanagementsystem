@@ -20,6 +20,15 @@ export interface NetworkCandidate {
   timestamp: string;
   type: string;
   unverifiedManufacturer: string | null;
+  macAddress: string | null;
+  observedOpenPorts: number[];
+  evidenceSources: string[];
+  protocolHints: string[];
+  reachability: string;
+  suggestedAction: string | null;
+  subnet: string;
+  firstObservedAt: string;
+  lastObservedAt: string;
 }
 
 export interface DiscoveryScanStatus {

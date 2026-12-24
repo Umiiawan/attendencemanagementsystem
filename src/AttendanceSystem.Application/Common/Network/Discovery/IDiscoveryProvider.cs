@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Threading;
@@ -12,6 +13,34 @@ public interface IDiscoveryProvider
         CancellationToken cancellationToken);
 }
 
+public enum CandidateType
+{
+    UnverifiedNetworkDevice,
+    UnverifiedBiometricCandidate,
+    KnownRegisteredDevice,
+    UnreachableKnownDevice,
+    IdentificationPending
+}
+
+/// <summary>Outcome of a single TCP probe attempt. Distinguishes refusal and timeouts from success.</summary>
+public enum ProbeOutcome
+{
+    Connected,
+    Refused,
+    TimedOut,
+    NetworkUnreachable,
+    HostUnreachable,
+    Cancelled,
+    Unknown
+}
+
+public enum CandidateReachability
+{
+    Reachable,
+    Unreachable,
+    Unknown
+}
+
 public record NetworkCandidate
 {
     public IPAddress Address { get; }
@@ -21,6 +50,17 @@ public record NetworkCandidate
     public DateTime Timestamp { get; }
     public CandidateType Type { get; }
     public string? UnverifiedManufacturer { get; }
+
+    // H09.2 additions. All are optional to preserve existing constructor call sites.
+    public string? MacAddress { get; init; }
+    public IReadOnlyList<int> ObservedOpenPorts { get; init; } = Array.Empty<int>();
+    public IReadOnlyList<string> EvidenceSources { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> ProtocolHints { get; init; } = Array.Empty<string>();
+    public CandidateReachability Reachability { get; init; } = CandidateReachability.Unknown;
+    public string? SuggestedAction { get; init; }
+    public string Subnet { get; init; } = string.Empty;
+    public DateTime FirstObservedAt { get; init; }
+    public DateTime LastObservedAt { get; init; }
 
     public NetworkCandidate(
         IPAddress address,
@@ -34,15 +74,10 @@ public record NetworkCandidate
         Port = port;
         Protocol = protocol;
         Interface = @interface;
-        Timestamp = DateTime.UtcNow;
         Type = type;
         UnverifiedManufacturer = unverifiedManufacturer;
+        Timestamp = DateTime.UtcNow;
+        FirstObservedAt = Timestamp;
+        LastObservedAt = Timestamp;
     }
-}
-
-public enum CandidateType
-{
-    UnverifiedNetworkDevice,
-    UnverifiedBiometricCandidate,
-    // Vendor-specific types added in H02
 }

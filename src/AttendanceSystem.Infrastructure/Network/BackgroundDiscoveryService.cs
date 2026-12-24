@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using AttendanceSystem.Application.Common.Network;
 using AttendanceSystem.Application.Common.Network.Discovery;
 using AttendanceSystem.Application.DeviceDiscovery;
@@ -124,11 +126,24 @@ public sealed class BackgroundDiscoveryService(
         var targets = AuthorizedInterfaces(current);
         if (targets.Count == 0) return;
         if (coordinator.GetScanStatus().State == ScanState.Scanning) return;
-        var result = await coordinator.StartScanAsync(targets, cancellationToken);
+        var knownAddresses = await GetKnownAddressesAsync(cancellationToken);
+        var result = await coordinator.StartScanAsync(targets, cancellationToken, knownAddresses);
         if (result.Success)
         {
             logger.LogInformation("Automatic discovery scan started by {Trigger} for {Count} authorized interface(s)", trigger, targets.Count);
             await settings.RecordScanStateAsync("Scanning", null, 0, cancellationToken);
         }
+    }
+
+    private async Task<IReadOnlyCollection<IPAddress>> GetKnownAddressesAsync(CancellationToken cancellationToken)
+    {
+        var hosts = await db.Devices.AsNoTracking().Select(x => x.IpAddress).ToListAsync(cancellationToken);
+        var addresses = new List<IPAddress>();
+        foreach (var host in hosts)
+        {
+            if (IPAddress.TryParse(host, out var address) && address.AddressFamily == AddressFamily.InterNetwork)
+                addresses.Add(address);
+        }
+        return addresses;
     }
 }

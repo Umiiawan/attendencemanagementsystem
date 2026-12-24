@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using AttendanceSystem.Application.Common.Network;
@@ -10,7 +11,8 @@ public interface IDiscoveryCoordinator
 {
     Task<DiscoveryScanResult> StartScanAsync(
         IEnumerable<NetworkInterfaceInfo> interfaces,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<IPAddress>? knownAddresses = null);
 
     Task CancelScanAsync();
 

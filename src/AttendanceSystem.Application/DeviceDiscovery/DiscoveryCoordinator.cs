@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using AttendanceSystem.Application.Common.Network;
@@ -33,7 +34,8 @@ public class DiscoveryCoordinator : IDiscoveryCoordinator, IDisposable
 
     public async Task<DiscoveryScanResult> StartScanAsync(
         IEnumerable<NetworkInterfaceInfo> interfaces,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<IPAddress>? knownAddresses = null)
     {
         await _scanLock.WaitAsync(cancellationToken);
         try
@@ -46,7 +48,7 @@ public class DiscoveryCoordinator : IDiscoveryCoordinator, IDisposable
             _results.Clear();
             _status = new DiscoveryScanStatus(ScanState.Scanning, 0, DateTime.UtcNow, null);
 
-            _scanTask = Task.Run(async () => await ExecuteScanAsync(interfaces, _scanCts.Token), cancellationToken);
+            _scanTask = Task.Run(async () => await ExecuteScanAsync(interfaces, knownAddresses, _scanCts.Token), cancellationToken);
             return new DiscoveryScanResult(true, "Scan started");
         }
         finally
@@ -57,6 +59,7 @@ public class DiscoveryCoordinator : IDiscoveryCoordinator, IDisposable
 
     private async Task ExecuteScanAsync(
         IEnumerable<NetworkInterfaceInfo> interfaces,
+        IReadOnlyCollection<IPAddress>? knownAddresses,
         CancellationToken cancellationToken)
     {
         try
@@ -66,7 +69,7 @@ public class DiscoveryCoordinator : IDiscoveryCoordinator, IDisposable
             var providers = _providers.ToList();
             if (providers.Count == 1 && providers[0] is BoundedNetworkDiscovery bounded)
             {
-                var batch = await bounded.DiscoverAsync(interfaceList, cancellationToken);
+                var batch = await bounded.DiscoverAsync(interfaceList, knownAddresses, cancellationToken);
                 foreach (var candidate in batch)
                 {
                     _results.Add(candidate);

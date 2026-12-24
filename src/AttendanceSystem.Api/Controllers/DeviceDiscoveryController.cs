@@ -16,15 +16,18 @@ public class DeviceDiscoveryController : ControllerBase
     private readonly IDiscoveryCoordinator _coordinator;
     private readonly INetworkInterfaceMonitor _interfaceMonitor;
     private readonly IDiscoverySettingsService _settings;
+    private readonly IKnownDeviceAddressProvider _knownDevices;
 
     public DeviceDiscoveryController(
         IDiscoveryCoordinator coordinator,
         INetworkInterfaceMonitor interfaceMonitor,
-        IDiscoverySettingsService settings)
+        IDiscoverySettingsService settings,
+        IKnownDeviceAddressProvider knownDevices)
     {
         _coordinator = coordinator;
         _interfaceMonitor = interfaceMonitor;
         _settings = settings;
+        _knownDevices = knownDevices;
     }
 
     [HttpGet("settings")]
@@ -57,7 +60,8 @@ public class DeviceDiscoveryController : ControllerBase
         var interfaces = request.InterfaceIds?.Select(id => _interfaceMonitor.GetActiveInterfaces()
             .FirstOrDefault(ni => ni.Id == id)).Where(ni => ni != null).Select(ni => ni!).ToList() ?? _interfaceMonitor.GetActiveInterfaces().ToList();
 
-        var result = await _coordinator.StartScanAsync(interfaces, cancellationToken);
+        var knownAddresses = await _knownDevices.GetKnownAddressesAsync(cancellationToken);
+        var result = await _coordinator.StartScanAsync(interfaces, cancellationToken, knownAddresses);
         return result.Success ? Ok(result) : BadRequest(result.Message);
     }
 
@@ -86,7 +90,10 @@ public class DeviceDiscoveryController : ControllerBase
     {
         var results = _coordinator.GetScanResults().Select(candidate => new NetworkCandidateView(
             candidate.Address.ToString(), candidate.Port, candidate.Protocol, ToView(candidate.Interface),
-            candidate.Timestamp, candidate.Type.ToString(), candidate.UnverifiedManufacturer));
+            candidate.Timestamp, candidate.Type.ToString(), candidate.UnverifiedManufacturer,
+            candidate.MacAddress, candidate.ObservedOpenPorts, candidate.EvidenceSources, candidate.ProtocolHints,
+            candidate.Reachability.ToString(), candidate.SuggestedAction, candidate.Subnet,
+            candidate.FirstObservedAt, candidate.LastObservedAt));
         return Ok(results);
     }
 
@@ -107,4 +114,6 @@ public sealed record NetworkInterfaceView(string Id, string Name, string Descrip
     IReadOnlyList<string> Gateways);
 
 public sealed record NetworkCandidateView(string Address, int? Port, string? Protocol, NetworkInterfaceView Interface,
-    DateTime Timestamp, string Type, string? UnverifiedManufacturer);
+    DateTime Timestamp, string Type, string? UnverifiedManufacturer, string? MacAddress,
+    IReadOnlyList<int> ObservedOpenPorts, IReadOnlyList<string> EvidenceSources, IReadOnlyList<string> ProtocolHints,
+    string Reachability, string? SuggestedAction, string Subnet, DateTime FirstObservedAt, DateTime LastObservedAt);
