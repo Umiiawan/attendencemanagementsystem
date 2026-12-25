@@ -7,14 +7,13 @@ namespace AttendanceSystem.Worker.Workers;
 
 /// <summary>
 /// Schedules one synchronization pass per enabled device. Polling interval and backoff are per device, a
-/// failing device never blocks the others, and the same pass is used by the manual API endpoint.
+/// failing device does not stop subsequent devices, and the same pass is used by the manual API endpoint.
 /// </summary>
 public sealed class DeviceSyncWorker(
     IServiceScopeFactory scopeFactory,
     ILogger<DeviceSyncWorker> logger) : BackgroundService
 {
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(10);
-    private readonly Dictionary<Guid, DateTimeOffset> _lastAttempt = new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -34,7 +33,7 @@ public sealed class DeviceSyncWorker(
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             deviceIds = await db.Devices.AsNoTracking()
-                .Where(x => x.IsEnabled && x.Status != "disabled")
+                .Where(x => x.IsEnabled && x.ScheduledSyncEnabled && x.Status != "disabled")
                 .OrderBy(x => x.Name)
                 .Select(x => x.Id)
                 .ToListAsync(cancellationToken);
@@ -44,14 +43,13 @@ public sealed class DeviceSyncWorker(
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!await IsDueAsync(deviceId, cancellationToken)) continue;
-
             using var scope = scopeFactory.CreateScope();
             var sync = scope.ServiceProvider.GetRequiredService<DeviceSyncService>();
             try
             {
-                var result = await sync.SyncAsync(deviceId, cancellationToken);
-                if (!result.Succeeded)
-                    logger.LogWarning("Device {DeviceId} synchronization failed: {Code} {Message}", deviceId, result.Code, result.Message);
+                var result = await sync.SyncAsync(deviceId, cancellationToken, scheduled: true);
+                if (!result.Succeeded && result.Code != AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode.DeviceBusy)
+                    logger.LogWarning("Device {DeviceId} synchronization failed: {Code}", deviceId, result.Code);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -59,7 +57,7 @@ public sealed class DeviceSyncWorker(
             }
             catch (Exception exception)
             {
-                logger.LogError(exception, "Device {DeviceId} synchronization threw unexpectedly; other devices continue", deviceId);
+                logger.LogError("Device {DeviceId} synchronization threw unexpectedly ({ExceptionType}); other devices continue", deviceId, exception.GetType().Name);
             }
         }
     }
@@ -71,8 +69,9 @@ public sealed class DeviceSyncWorker(
         var settings = scope.ServiceProvider.GetRequiredService<ISystemSettingsService>();
         var device = await db.Devices.AsNoTracking()
             .Where(x => x.Id == deviceId)
-            .Select(x => new { x.SyncIntervalSeconds, x.NextAttemptAt, x.LastAttemptAt })
-            .SingleAsync(cancellationToken);
+            .Select(x => new { x.SyncIntervalSeconds, x.NextAttemptAt, x.LastAttemptAt, x.IsEnabled, x.ScheduledSyncEnabled })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (device is null || !device.IsEnabled || !device.ScheduledSyncEnabled) return false;
 
         var now = DateTimeOffset.UtcNow;
         if (device.NextAttemptAt is { } next && next > now) return false;
@@ -80,9 +79,7 @@ public sealed class DeviceSyncWorker(
             ? device.SyncIntervalSeconds
             : (await settings.GetAsync(cancellationToken)).DeviceSyncIntervalSeconds;
         var interval = TimeSpan.FromSeconds(Math.Clamp(intervalSeconds, 1, 3600));
-        if (_lastAttempt.TryGetValue(deviceId, out var last) && now - last < interval) return false;
         if (device.LastAttemptAt is { } recorded && now - recorded < interval) return false;
-        _lastAttempt[deviceId] = now;
         return true;
     }
 }

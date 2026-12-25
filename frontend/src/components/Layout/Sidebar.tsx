@@ -4,6 +4,7 @@ import {
   Fingerprint, Gauge, KeyRound, LayoutDashboard, RadioTower, Rocket, ScrollText, Settings, ShieldCheck, Users, X
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { useDialogFocus } from '../ui/useDialogFocus';
 import { useAuthStore } from '../../lib/auth';
 
 interface Item { to: string; label: string; icon: ReactNode; roles: string[] }
@@ -48,12 +49,13 @@ const groups: Group[] = [
 export function Sidebar({ collapsed, mobileOpen, onToggle, onCloseMobile }: {
   collapsed: boolean; mobileOpen: boolean; onToggle: () => void; onCloseMobile: () => void;
 }) {
+  const mobilePanel = useDialogFocus<HTMLElement>(mobileOpen, onCloseMobile);
   const role = useAuthStore((state) => state.user?.role?.toLowerCase() ?? '');
   const visible = groups
     .map((group) => ({ ...group, items: group.items.filter((item) => item.roles.includes(role)) }))
     .filter((group) => group.items.length > 0);
 
-  const content = (
+  const content = (collapsed: boolean) => (
     <>
       <div className={`flex h-[68px] items-center gap-3 border-b border-white/10 px-4 ${collapsed ? 'justify-center px-2' : ''}`}>
         <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent text-white"><ShieldCheck size={18} /></div>
@@ -66,12 +68,12 @@ export function Sidebar({ collapsed, mobileOpen, onToggle, onCloseMobile }: {
       <nav className="flex-1 overflow-y-auto px-2 py-4" aria-label="Main navigation">
         {visible.map((group) => (
           <div key={group.title} className="mb-4">
-            {!collapsed && <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-[.16em] text-slate-500">{group.title}</p>}
+            {!collapsed && <p className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-[.10em] text-slate-400">{group.title}</p>}
             <div className="space-y-0.5">
               {group.items.map((item) => (
                 <NavLink key={item.to} to={item.to} end={item.to === '/'} onClick={onCloseMobile}
-                  title={collapsed ? item.label : undefined}
-                  className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/5 hover:text-white'} ${collapsed ? 'justify-center px-2' : ''}`}>
+                  aria-label={item.label} title={collapsed ? item.label : undefined}
+                  className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-medium transition ${isActive ? 'nav-active bg-white/10 text-white' : 'text-slate-400 hover:bg-white/5 hover:text-white'} ${collapsed ? 'justify-center px-2' : ''}`}>
                   {item.icon}{!collapsed && <span className="truncate">{item.label}</span>}
                 </NavLink>
               ))}
@@ -91,11 +93,11 @@ export function Sidebar({ collapsed, mobileOpen, onToggle, onCloseMobile }: {
 
   return (
     <>
-      <aside className={`hidden h-full shrink-0 flex-col bg-[#101a2c] text-slate-300 transition-[width] duration-200 lg:flex ${collapsed ? 'w-[68px]' : 'w-60'}`}>{content}</aside>
+      <aside className={`app-sidebar hidden h-full shrink-0 flex-col bg-[#101a2c] text-slate-300 transition-[width] duration-200 lg:flex ${collapsed ? 'w-[68px]' : 'w-[248px]'}`}>{content(collapsed)}</aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
           <div className="absolute inset-0 bg-slate-950/50" onClick={onCloseMobile} />
-          <aside className="absolute inset-y-0 left-0 flex w-72 flex-col bg-[#101a2c] text-slate-300 shadow-2xl">{content}</aside>
+          <aside ref={mobilePanel} role="dialog" aria-modal="true" aria-label="Navigation" tabIndex={-1} className="app-sidebar mobile-nav absolute inset-y-0 left-0 flex w-72 flex-col bg-[#101a2c] text-slate-300 shadow-2xl">{content(false)}</aside>
         </div>
       )}
     </>

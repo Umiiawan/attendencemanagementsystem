@@ -11,9 +11,12 @@ public interface IDeviceService
     Task<Result<DeviceDto>> UpdateAsync(Guid id, UpdateDeviceRequest request, CancellationToken cancellationToken);
     Task<Result> DeleteAsync(Guid id, CancellationToken cancellationToken);
 
+    Task<Result<DeviceConnectionResult>> ConnectAsync(Guid id, CancellationToken cancellationToken);
+    Task<Result<DeviceConnectionResult>> ReconnectAsync(Guid id, CancellationToken cancellationToken);
     Task<Result<DeviceConnectionResult>> TestConnectionAsync(Guid id, CancellationToken cancellationToken);
     Task<Result<DeviceDiagnosticsDto>> DiagnosticsAsync(Guid id, CancellationToken cancellationToken);
     Task<Result<DeviceCredentialsDto>> UpdateCredentialsAsync(Guid id, DeviceCredentialsRequest request, CancellationToken cancellationToken);
+    Task<Result<DeviceDto>> SetScheduleAsync(Guid id, bool enabled, int interval, CancellationToken cancellationToken);
     Task<Result<DeviceDto>> SetEnabledAsync(Guid id, bool enabled, CancellationToken cancellationToken);
     Task<Result<DeviceSyncResultDto>> SyncNowAsync(Guid id, CancellationToken cancellationToken);
     Task<DeviceSyncStatusDto?> SyncStatusAsync(Guid id, CancellationToken cancellationToken);

@@ -1,20 +1,17 @@
-import { useEffect, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useDialogFocus } from './useDialogFocus';
 import { X } from 'lucide-react';
 
 export function Drawer({ open, title, subtitle, onClose, children, footer, width = 'max-w-2xl' }: {
   open: boolean; title: string; subtitle?: string; onClose: () => void; children: ReactNode; footer?: ReactNode; width?: string;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    function onKey(event: KeyboardEvent) { if (event.key === 'Escape') onClose(); }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  const panel = useDialogFocus<HTMLElement>(open, onClose);
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-40 bg-slate-950/30" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <aside role="dialog" aria-modal="true" aria-label={title}
-        className={`absolute inset-y-0 right-0 flex w-full ${width} flex-col overflow-hidden bg-white shadow-2xl`}>
+      <aside ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}
+        className={`drawer-enter absolute inset-y-0 right-0 flex w-full ${width} flex-col overflow-hidden bg-white shadow-2xl`}>
         <header className="flex items-start justify-between gap-4 border-b border-line px-5 py-4 sm:px-6">
           <div className="min-w-0">
             <h2 className="truncate text-lg font-semibold text-ink">{title}</h2>
@@ -25,6 +22,6 @@ export function Drawer({ open, title, subtitle, onClose, children, footer, width
         <div className="flex-1 overflow-y-auto px-5 py-5 sm:px-6">{children}</div>
         {footer && <footer className="flex flex-wrap justify-end gap-2 border-t border-line bg-slate-50/70 px-5 py-3 sm:px-6">{footer}</footer>}
       </aside>
-    </div>
+    </div>, document.body
   );
 }

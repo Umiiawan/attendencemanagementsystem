@@ -28,6 +28,7 @@ public sealed class EmployeesController : ControllerBase
         [FromQuery, StringLength(20)] string? status = null,
         [FromQuery] Guid? accessLevel = null,
         [FromQuery, StringLength(100)] string? search = null,
+        [FromQuery, RegularExpression("^(name|name-desc|code)$")] string sort = "name",
         CancellationToken cancellationToken = default)
     {
         var employees = await _employeeService.ListAsync(
@@ -37,7 +38,7 @@ public sealed class EmployeesController : ControllerBase
             status,
             accessLevel,
             search,
-            cancellationToken);
+            cancellationToken, sort);
         return Ok(employees);
     }
 
@@ -248,7 +249,7 @@ public sealed class EmployeesController : ControllerBase
             : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpGet("{id:guid}/photo/{*storageKey}")]
+    [HttpGet("{id:guid}/photo/{*storageKey}"), Authorize(Policy = "AnyRole")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -258,13 +259,15 @@ public sealed class EmployeesController : ControllerBase
         var employee = await _employeeService.GetAsync(id, cancellationToken);
         if (employee is null) return NotFound();
 
-        if (string.IsNullOrWhiteSpace(employee.PhotoUrl) || !employee.PhotoUrl.Contains(storageKey))
+        if (string.IsNullOrWhiteSpace(employee.PhotoUrl) || !string.Equals(employee.PhotoUrl, $"/api/v1/employees/{id}/photo/{storageKey}", StringComparison.Ordinal))
             return NotFound();
 
         var result = await _employeeService.GetPhotoAsync(id, cancellationToken);
-        if (!result.IsSuccess) return NotFound();
+        if (!result.IsSuccess || result.Value is null) return NotFound();
 
         var contentType = employee.PhotoContentType ?? "application/octet-stream";
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers.XContentTypeOptions = "nosniff";
         return File(result.Value, contentType, enableRangeProcessing: true);
     }
 

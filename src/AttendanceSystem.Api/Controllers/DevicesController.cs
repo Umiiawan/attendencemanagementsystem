@@ -10,6 +10,7 @@ namespace AttendanceSystem.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/v1/devices")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class DevicesController(IDeviceService devices, EmployeeDeviceSyncService employeeSync) : ControllerBase
 {
     [HttpGet]
@@ -115,6 +116,16 @@ public sealed class DevicesController(IDeviceService devices, EmployeeDeviceSync
             return BadRequestProblem("Confirmation required", "Employee synchronization requires confirm=true and a reason.");
         var result = await employeeSync.SyncAsync(request with { DeviceIds = [id] }, cancellationToken);
         return Ok(result);
+    }
+
+    public sealed record AttendanceIdentityMappingRequest([Required, StringLength(24)] string MachineUserId,
+        [Required, StringLength(100)] string EmployeeCode, [StringLength(24)] string? ExpectedPreviousMachineUserId = null);
+
+    [HttpPut("{id:guid}/employees/attendance-mapping"), Authorize(Policy = "AdminOnly")]
+    public async Task<IActionResult> MapAttendanceIdentity(Guid id, AttendanceIdentityMappingRequest request, CancellationToken cancellationToken)
+    {
+        var error = await employeeSync.MapAttendanceIdentityAsync(id, request.MachineUserId, request.EmployeeCode, cancellationToken, request.ExpectedPreviousMachineUserId);
+        return error is null ? NoContent() : BadRequestProblem("Mapping not saved", error);
     }
 
     [HttpGet("{id:guid}/employees/sync-status")]

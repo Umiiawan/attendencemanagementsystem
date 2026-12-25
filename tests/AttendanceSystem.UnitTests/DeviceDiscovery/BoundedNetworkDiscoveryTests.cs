@@ -123,6 +123,16 @@ public class BoundedNetworkDiscoveryTests
     }
 
     [Fact]
+    public async Task Discover_KnownAddressesOutsideAuthorizedSubnet_AreNotProbed()
+    {
+        var forbidden = new[] { IPAddress.Parse("8.8.8.8"), IPAddress.Parse("10.0.0.7") };
+        var probe = new FixedProbeDiscovery((address, _) => forbidden.Contains(address) ? ProbeOutcome.Connected : ProbeOutcome.Refused);
+        var results = await probe.DiscoverAsync(
+            new[] { Interface("eth0", "192.168.1.100", 24) }, forbidden, CancellationToken.None);
+        Assert.DoesNotContain(results, candidate => forbidden.Contains(candidate.Address));
+    }
+
+    [Fact]
     public async Task Discover_NeighborAndSubnetOverlap_DeduplicatesToOneCandidate()
     {
         var target = IPAddress.Parse("192.168.1.7");

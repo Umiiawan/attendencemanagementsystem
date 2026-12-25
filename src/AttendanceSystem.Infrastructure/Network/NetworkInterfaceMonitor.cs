@@ -73,7 +73,6 @@ public sealed class PeriodicInterfaceScanner : IDisposable
     public async Task StartAsync(CancellationToken token)
     {
         await Task.Delay(_debounceMs, token);
-        ScanOnce();
         _previous = GetCurrentInterfaces();
     }
 
@@ -86,7 +85,7 @@ public sealed class PeriodicInterfaceScanner : IDisposable
             {
                 _changes.OnNext(new NetChange(NetChangeKind.InterfaceAdded, id));
             }
-            else if (!currentInfo.IPv4Addresses.SequenceEqual(_previous[id].IPv4Addresses))
+            else if ((!currentInfo.IPv4Addresses.SequenceEqual(_previous[id].IPv4Addresses) || !currentInfo.IPv4PrefixLengths.SequenceEqual(_previous[id].IPv4PrefixLengths)))
             {
                 _changes.OnNext(new NetChange(NetChangeKind.AddressChanged, id));
             }

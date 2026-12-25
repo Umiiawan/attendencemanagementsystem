@@ -24,6 +24,8 @@ public interface IImagePrivacySettingsService
 
 public interface IAttendanceSnapshotService
 {
+    Task RetrievePendingAsync(CancellationToken cancellationToken = default);
+    Task<System.IO.Stream?> GetAsync(Guid id, CancellationToken cancellationToken = default);
     Task<int> CleanupExpiredAsync(CancellationToken cancellationToken = default);
     Task<bool> DeleteAsync(Guid snapshotId, Guid? actorUserId, CancellationToken cancellationToken = default);
 }

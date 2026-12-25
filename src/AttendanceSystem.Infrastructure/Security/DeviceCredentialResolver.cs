@@ -47,7 +47,7 @@ public sealed class DeviceCredentialResolver(IDeviceCredentialProtector protecto
     {
         var credentials = Resolve(device);
         return new DeviceConnection(device.IpAddress, device.Port, device.Protocol, credentials.Username, credentials.Password,
-            Math.Clamp(device.TimeoutSeconds <= 0 ? 5 : device.TimeoutSeconds, 1, 120), device.TimeZone, credentials.CommunicationKey);
+            Math.Clamp(device.TimeoutSeconds <= 0 ? 5 : device.TimeoutSeconds, 1, 120), device.TimeZone, credentials.CommunicationKey, VendorDeviceId: device.SerialNumber);
     }
 
     public static string Serialize(DeviceCredentialValues values)

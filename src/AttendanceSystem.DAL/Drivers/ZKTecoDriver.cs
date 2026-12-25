@@ -35,33 +35,35 @@ public sealed class ZKTecoDriver(ILogger<ZKTecoDriver> logger) : IDeviceDriver
             var mac = await session.QueryOptionAsync("~MAC", cancellationToken);
             var firmware = await session.GetVersionAsync(cancellationToken);
             var info = new DeviceInfoDto(
-                "ZKTeco",
+                null, // A compatible handshake cannot establish the physical manufacturer.
                 string.IsNullOrWhiteSpace(platform) ? name : platform,
                 serial,
                 firmware,
-                "ZKTeco attendance terminal",
+                "ZKTeco-protocol attendance terminal",
                 mac,
                 name);
             return new DeviceInfoResult(true, "ZKTeco device connected and responded.", DeviceErrorCode.None, info);
         }
         catch (ZktecoProtocolException ex)
         {
-            logger.LogWarning("ZKTeco device info failed ({Code}): {Message}", ex.Code, ex.Message);
+            logger.LogWarning("ZKTeco device info failed ({Code}): {Message} [cause: {Cause}]", ex.Code, ex.Message, ex.InnerException?.GetType().Name ?? "ProtocolResponse");
             return new DeviceInfoResult(false, ex.Message, ex.Code, null);
         }
     }
 
     public async Task<DevicePunchPullResult> PullPunchesAsync(DeviceConnection connection, DateTimeOffset since, CancellationToken cancellationToken)
     {
+        if (string.Equals(connection.Protocol, "udp", StringComparison.OrdinalIgnoreCase))
+            return new DevicePunchPullResult(false, "UDP metadata verification only; UDP attendance transfer is not validated.", Array.Empty<DevicePunch>(), false, DeviceErrorCode.UnsupportedOperation);
         try
         {
             await using var session = await ZktecoSession.OpenAsync(connection, logger, cancellationToken);
             var count = await session.GetAttendanceCountAsync(cancellationToken);
-            if (count == 0)
-                return new DevicePunchPullResult(true, "ZKTeco reports no attendance records.", Array.Empty<DevicePunch>());
-
             var buffer = await session.ReadAttendanceBufferAsync(cancellationToken);
+            logger.LogInformation("ZKTeco attendance transfer: {Bytes} received, {Reported} records reported", buffer.Length, count);
             var punches = ParseAttendance(buffer, count, connection, since);
+            logger.LogInformation("ZKTeco attendance: {Bytes} bytes, {Reported} reported, {Decoded} decoded, {Filtered} cursor-filtered",
+                buffer.Length, count, count, count - punches.Count);
             return new DevicePunchPullResult(true, $"ZKTeco returned {punches.Count} attendance records.", punches);
         }
         catch (ZktecoProtocolException ex)
@@ -71,14 +73,16 @@ public sealed class ZKTecoDriver(ILogger<ZKTecoDriver> logger) : IDeviceDriver
         }
     }
 
-    private static List<DevicePunch> ParseAttendance(byte[] data, int count, DeviceConnection connection, DateTimeOffset since)
+    internal static List<DevicePunch> ParseAttendance(byte[] data, int count, DeviceConnection connection, DateTimeOffset since)
     {
-        if (data.Length < 4 || count <= 0) return [];
+        if (data.Length < 4 || count < 0)
+            throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "Missing attendance length or invalid record count.");
         var declared = BinaryPrimitives.ReadUInt32LittleEndian(data);
         var payload = data.AsSpan(4);
-        if (declared == 0 || declared > (uint)payload.Length)
+        if (declared != (uint)payload.Length)
             throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "ZKTeco attendance buffer is shorter than its declared length.");
-        if (declared % (uint)count != 0)
+        if (count == 0 && declared == 0) return [];
+        if (count == 0 || declared == 0 || declared % (uint)count != 0)
             throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "ZKTeco attendance buffer length does not align to its record count.");
         var usable = checked((int)declared);
         var recordSize = usable / count;
@@ -98,13 +102,16 @@ public sealed class ZKTecoDriver(ILogger<ZKTecoDriver> logger) : IDeviceDriver
                     BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(27, 4)), record[26], record[31])
                 : (BinaryPrimitives.ReadUInt32LittleEndian(record).ToString(System.Globalization.CultureInfo.InvariantCulture),
                     BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(4, 4)), record[8], record[9]);
-            if (string.IsNullOrWhiteSpace(employeeCode)) continue;
-            if (!TryDecodeTime(timestamp, out var local)) continue;
+            if (string.IsNullOrWhiteSpace(employeeCode) || employeeCode.Contains('\0') ||
+                (recordSize == 40 && record.Slice(2, 24).IndexOfAnyInRange((byte)128, byte.MaxValue) >= 0) || !TryDecodeTime(timestamp, out var local) || zone.IsInvalidTime(local) || zone.IsAmbiguousTime(local))
+                throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "Attendance contains an invalid identity or device-local timestamp; no partial import performed.");
             var utc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), zone);
             var time = new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc));
             if (time < since.ToUniversalTime()) continue;
-            punches.Add(new DevicePunch(employeeCode, time, VerifyType(punch), Direction(status), null,
-                $"{{\"status\":{status},\"punch\":{punch},\"recordSize\":{recordSize}}}", null));
+            // Preserve only attendance identity metadata, not raw biometric/device buffers.
+            var uid = recordSize == 40 ? (ushort?)BinaryPrimitives.ReadUInt16LittleEndian(record) : null;
+            var evidence = System.Text.Json.JsonSerializer.Serialize(new { status, punch, recordSize, uid, packedTime = timestamp });
+            punches.Add(new DevicePunch(employeeCode, time, DecodeVerification(status), DecodeDirection(punch), null, evidence, null));
         }
         return punches;
     }
@@ -124,27 +131,29 @@ public sealed class ZKTecoDriver(ILogger<ZKTecoDriver> logger) : IDeviceDriver
         return true;
     }
 
-    private static string Direction(byte status) => status switch
+    public static string DecodeDirection(byte status) => status switch
     {
         0 or 3 or 4 => "in",
         1 or 2 or 5 => "out",
         _ => "unknown"
     };
 
-    private static string VerifyType(byte punch) => punch switch
+    public static string DecodeVerification(byte punch) => punch switch
     {
         0 => "password",
         1 => "fingerprint",
         2 => "card",
-        3 => "face",
+        15 => "face",
         _ => "unknown"
     };
 
     private static TimeZoneInfo ResolveDeviceZone(DeviceConnection connection)
     {
-        if (string.IsNullOrWhiteSpace(connection.TimeZone)) return TimeZoneInfo.Utc;
+        if (string.IsNullOrWhiteSpace(connection.TimeZone))
+            throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "Set the device time zone before importing attendance.");
         try { return TimeZoneInfo.FindSystemTimeZoneById(connection.TimeZone.Trim()); }
-        catch (Exception exception) when (exception is TimeZoneNotFoundException or InvalidTimeZoneException) { return TimeZoneInfo.Utc; }
+        catch (Exception exception) when (exception is TimeZoneNotFoundException or InvalidTimeZoneException)
+        { throw new ZktecoProtocolException(DeviceErrorCode.InvalidResponse, "Invalid device time zone; correct it before importing attendance."); }
     }
 
     public Task<DeviceEventPullResult> PullAccessEventsAsync(DeviceConnection connection, DateTimeOffset since, CancellationToken cancellationToken)

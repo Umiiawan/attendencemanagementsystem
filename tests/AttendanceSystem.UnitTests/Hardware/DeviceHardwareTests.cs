@@ -1,4 +1,8 @@
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using AttendanceSystem.Application.Abstractions;
 using AttendanceSystem.Application.DTOs.Devices;
@@ -72,8 +76,25 @@ public sealed class DeviceDriverFactoryTests
         factory.Create("Hikvision").Brand.Should().Be("hikvision");
         factory.Create("zkteco-sdk").Brand.Should().Be("zkteco");
         factory.IsKnownBrand("HikVision-ISAPI").Should().BeTrue();
-        factory.IsKnownBrand("dahua").Should().BeFalse();
-        var act = () => factory.Create("dahua");
+        factory.IsKnownBrand("dahua-cgi").Should().BeTrue();
+        using var dahua = (DahuaCgiDriver)factory.Create("DaHuA");
+        dahua.Capabilities.Should().HaveFlag(DeviceCapability.DoorEvents);
+        dahua.Capabilities.Should().NotHaveFlag(DeviceCapability.AttendanceEvents);
+    }
+
+    [Theory]
+    [InlineData("Anviz")]
+    [InlineData("Suprema")]
+    [InlineData("eSSL")]
+    [InlineData("Realtime")]
+    [InlineData("Nitgen")]
+    [InlineData("AM")]
+    [InlineData("OEM")]
+    public void UnverifiedVendorBrand_DoesNotSelectAnExistingProtocol(string brand)
+    {
+        var factory = new DeviceDriverFactory(NullLoggerFactory.Instance);
+        factory.IsKnownBrand(brand).Should().BeFalse();
+        var act = () => factory.Create(brand);
         act.Should().Throw<NotSupportedException>();
     }
 
@@ -115,6 +136,122 @@ public sealed class HikvisionIsapiTests
           <firmwareVersion>V2.2.0</firmwareVersion><deviceType>AccessControl</deviceType><macAddress>AA:BB:CC:DD:EE:FF</macAddress>
         </DeviceInfo>
         """;
+
+    [Fact]
+    public async Task OversizedDeviceInfo_IsRejectedBeforeParsing()
+    {
+        var oversized = new string('x', 2_000_001);
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance,
+            new FakeHttp.StubHandler(_ => FakeHttp.Xml(HttpStatusCode.OK, oversized)));
+        var info = await driver.GetInfoAsync(new DeviceConnection("10.0.0.5", 80, "http", null, null), default);
+        info.Succeeded.Should().BeFalse();
+        info.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+    }
+
+    [Fact]
+    public async Task DeviceInfo_RejectsExternalEntities()
+    {
+        const string xml = "<!DOCTYPE DeviceInfo [<!ENTITY secret SYSTEM 'file:///etc/passwd'>]><DeviceInfo xmlns='http://www.hikvision.com/ver20/XMLSchema'><model>&secret;</model></DeviceInfo>";
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance,
+            new FakeHttp.StubHandler(_ => FakeHttp.Xml(HttpStatusCode.OK, xml)));
+        var info = await driver.GetInfoAsync(new DeviceConnection("10.0.0.5", 80, "http", null, null), default);
+        info.Succeeded.Should().BeFalse();
+        info.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+    }
+
+    [Fact]
+    public async Task GenericDeviceInfoNamespace_IsNotIsapi()
+    {
+        const string xml = "<DeviceInfo><model>Printer</model></DeviceInfo>";
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance,
+            new FakeHttp.StubHandler(_ => FakeHttp.Xml(HttpStatusCode.OK, xml)));
+        var info = await driver.GetInfoAsync(new DeviceConnection("10.0.0.5", 80, "http", null, null), default);
+        info.Succeeded.Should().BeFalse();
+        info.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+    }
+
+    [Fact]
+    public async Task MalformedEventJson_IsRejected()
+    {
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance,
+            new FakeHttp.StubHandler(_ => FakeHttp.Json(HttpStatusCode.OK, "{broken")));
+        var pull = await driver.PullPunchesAsync(new DeviceConnection("10.0.0.5", 80, "http", null, null), DateTimeOffset.UtcNow.AddDays(-1), default);
+        pull.Succeeded.Should().BeFalse();
+        pull.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+    }
+
+    [Fact]
+    public async Task UnexpectedEventStructure_IsRejected()
+    {
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance,
+            new FakeHttp.StubHandler(_ => FakeHttp.Json(HttpStatusCode.OK, "{}")));
+        var pull = await driver.PullPunchesAsync(new DeviceConnection("10.0.0.5", 80, "http", null, null), DateTimeOffset.UtcNow.AddDays(-1), default);
+        pull.Succeeded.Should().BeFalse();
+        pull.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+    }
+
+    [Fact]
+    public async Task NonAttendanceAccessEvent_IsNotAnAttendancePunch()
+    {
+        const string json = """{"AcsEvent":{"totalMatches":1,"InfoList":[{"employeeNoString":"E-7","time":"2026-01-15T04:00:00Z","eventType":"AccessDenied"}]}}""";
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance,
+            new FakeHttp.StubHandler(_ => FakeHttp.Json(HttpStatusCode.OK, json)));
+        var pull = await driver.PullPunchesAsync(new DeviceConnection("10.0.0.5", 80, "http", null, null), DateTimeOffset.UtcNow.AddDays(-1), default);
+        pull.Succeeded.Should().BeTrue();
+        pull.Punches.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task RedirectResponse_DoesNotFetchAdvertisedLocation()
+    {
+        var calls = 0;
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance,
+            new FakeHttp.StubHandler(_ =>
+            {
+                calls++;
+                return new HttpResponseMessage(HttpStatusCode.Redirect)
+                {
+                    Headers = { Location = new Uri("https://example.com/private") }
+                };
+            }));
+        var info = await driver.GetInfoAsync(new DeviceConnection("10.0.0.5", 80, "http", null, null), default);
+        info.Succeeded.Should().BeFalse();
+        calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CancelledRequest_PropagatesCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance,
+            new FakeHttp.StubHandler(_ => throw new InvalidOperationException("Request should not be sent")));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            driver.GetInfoAsync(new DeviceConnection("10.0.0.5", 80, "http", null, null), cancellation.Token));
+    }
+
+    [Fact]
+    public async Task SelfSignedTlsCertificate_IsRejected()
+    {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var tls = new SslStream(client.GetStream(), false);
+            try { await tls.AuthenticateAsServerAsync(certificate); }
+            catch (Exception exception) when (exception is IOException or System.Security.Authentication.AuthenticationException) { }
+        });
+        var driver = new HikvisionDriver(NullLogger<HikvisionDriver>.Instance);
+        var info = await driver.GetInfoAsync(new DeviceConnection("127.0.0.1", port, "https", null, null, 3), default);
+        info.Succeeded.Should().BeFalse();
+        info.Code.Should().Be(DeviceErrorCode.NetworkUnreachable);
+        await server;
+    }
 
     [Fact]
     public async Task DeviceInfo_IsParsedFromXml()

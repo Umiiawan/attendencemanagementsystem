@@ -23,9 +23,11 @@ public class NetworkDiagnosticsController : ControllerBase
     public IActionResult Diagnose([FromBody] NetworkDiagnoseRequest request)
     {
         IPAddress? deviceAddress = null;
-        if (!string.IsNullOrWhiteSpace(request.DeviceAddress) && !IPAddress.TryParse(request.DeviceAddress, out deviceAddress))
+        if (!string.IsNullOrWhiteSpace(request.DeviceAddress) && (!IPAddress.TryParse(request.DeviceAddress, out deviceAddress) || deviceAddress.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork))
             return BadRequest(new { error = "DeviceAddress must be a valid IP address." });
 
+        if (request.DevicePrefixLength is < 1 or > 32)
+            return BadRequest(new { error = "Device prefix must be between 1 and 32." });
         var interfaces = EligibleInterfaces().ToArray();
 
         var selectedInterface = interfaces.FirstOrDefault(i => i.Id == request.InterfaceId);
@@ -46,7 +48,9 @@ public class NetworkDiagnosticsController : ControllerBase
         }
 
         IpRecommendation? recommendation = null;
-        if (result.Status == NetworkDiagnosticStatus.DifferentSubnet && deviceAddress is not null)
+        if (result.Status == NetworkDiagnosticStatus.DifferentSubnet && deviceAddress is not null &&
+            string.Equals(request.ConnectionType, "direct-ethernet", StringComparison.OrdinalIgnoreCase) &&
+            request.DevicePrefixLength.HasValue && !interfaces.Any(i => i.SourceFor(deviceAddress) is not null))
         {
             var otherInterfaceAddresses = interfaces
                 .Where(i => i.Id != request.InterfaceId)
@@ -77,7 +81,7 @@ public class NetworkDiagnosticsController : ControllerBase
     }
 
     private IEnumerable<NetworkInterfaceInfo> EligibleInterfaces()
-        => _interfaces.GetActiveInterfaces().Where(info => info.IsEthernet || info.IsWifi);
+        => _interfaces.GetActiveInterfaces().Where(info => info.CanDiscover);
 
     private static NetworkInterfaceView ToView(NetworkInterfaceInfo info) => new(
         info.Id, info.Name, info.Description, info.Status.ToString(), info.IsEthernet, info.IsWifi, info.IsActive,

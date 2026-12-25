@@ -71,6 +71,12 @@ Candidate states:
 - `UnreachableKnownDevice` — previously registered but not reachable on a probed port.
 - `IdentificationPending` — reserved for H09.3 protocol identification.
 
+## Fingerprinting integration (H09.3)
+
+Discovery output (candidates with open ports and hints) feeds the fingerprinting pipeline described
+in `docs/h09-device-fingerprinting.md`. Protocol verification reuses the existing ZKTeco/Hikvision
+drivers; it never infers compatibility from an open port or MAC OUI alone.
+
 ## Operating-system support
 
 | OS | Interfaces | Neighbor/ARP |
@@ -82,3 +88,26 @@ Candidate states:
 Windows direct Ethernet with APIPA (`169.254.0.0/16`) is supported on a bounded `/24` scope.
 A device on an unknown subnet cannot always be discovered; the page reports incomplete coverage
 rather than claiming success. Automatic IP/routing/firewall changes are out of scope (H09.5).
+
+## Incomplete scans
+
+If the scan deadline (60 s) or cancellation interrupts probing, the candidates found so far are
+preserved and the scan state is reported as `Incomplete` (never `Completed`). A completed scan is
+the only state that claims the planned probes all ran.
+
+## Standards-based discovery providers (H09.3.1)
+
+- **mDNS** (RFC 6762/6763), **SSDP** (UPnP M-SEARCH) and **ONVIF WS-Discovery** (SOAP Probe) run
+  per authorized interface after the bounded TCP batch. Each is interface-bound (source address)
+  and contributes candidates with protocol-hint evidence only.
+- They share the overall scan deadline (65 s) and a 16-call concurrency cap. Each has a short
+  per-protocol timeout (1.2–1.4 s) and bounded response counts and sizes.
+- Response source addresses are validated as private/link-local within the scanned interface
+  subnet. Advertised LOCATION and XAddrs are never fetched by discovery.
+- Provider results merge into the candidate table, deduplicated by (address, interface).
+- A test-only hook `ATTENDANCE_DISCOVERY_PROBE_DELAY_MS` (default 0) makes cancellation deterministic
+  in browser tests; it is never set in production.
+
+## H09.4 extension
+
+`IProtocolIdentificationProvider` supplies adapter registration brand/transport and evidence-bound port; existing `IDeviceDriver`/factory and `DeviceCapability` provide capability-aware dispatch. The shared bounded HTTP client serves Hikvision ISAPI and Dahua CGI. No second discovery engine, credential store, event processor or checkpoint infrastructure was introduced. Access events are distinct from attendance punches; unsupported writes, snapshots, push and SDK-only protocols are never successful placeholders. Multiport verification only attempts observed ports (HTTPS preferred), and authorization plus observed-port intersection are revalidated before authentication/registration. The existing synchronization service handles supported streams and retains the cursor when a supported stream fails.

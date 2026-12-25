@@ -28,6 +28,8 @@ export function EmployeesPage() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
+  const [department, setDepartment] = useState('');
+  const [sort, setSort] = useState('name');
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<EmployeeDto | null>(null);
   const [selected, setSelected] = useState<EmployeeDto | null>(null);
@@ -39,7 +41,7 @@ export function EmployeesPage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
 
-  const employees = useEmployees(page, search, status);
+  const employees = useEmployees(page, search, status, department, sort);
   const levels = useAccessLevels();
   const departments = useQuery({ queryKey: ['departments', 'options'], queryFn: async () => (await api.get<Page<Department>>('/departments', { params: { page: 1, pageSize: 100, active: true } })).data });
   const shifts = useQuery({ queryKey: ['shifts', 'options'], queryFn: async () => (await api.get<Shift[]>('/shifts', { params: { active: true } })).data });
@@ -124,6 +126,10 @@ export function EmployeesPage() {
         <div className="min-w-60 flex-1"><Input label="Search" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Name, employee code, department" leading={<Search size={15} />} /></div>
         <div className="min-w-36"><Select label="Status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}>
           <option value="">All</option><option value="active">Active</option><option value="inactive">Inactive</option></Select></div>
+        <div className="min-w-40"><Select label="Department" value={department} onChange={event => { setDepartment(event.target.value); setPage(1); }}>
+          <option value="">All departments</option>{(departments.data?.items ?? []).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </Select></div>
+        <div className="min-w-36"><Select label="Sort by" value={sort} onChange={event => { setSort(event.target.value); setPage(1); }}><option value="name">Name A–Z</option><option value="name-desc">Name Z–A</option><option value="code">Employee code</option></Select></div>
       </Toolbar>
       <DataTable columns={columns} rows={employees.data?.items ?? []} rowKey={(row) => row.id} loading={employees.isLoading} minWidth={1000}
         error={employees.isError ? getErrorMessage(employees.error) : null} onRetry={() => void employees.refetch()}
@@ -155,7 +161,7 @@ export function EmployeesPage() {
             <div className="min-w-0">
               <p className="text-sm font-medium text-ink">Employee photo</p>
               <p className="text-xs text-slate-500">Optional staff ID portrait (JPEG, PNG or WebP, up to 5 MB). Used for identification beside attendance.</p>
-              <input type="file" accept="image/jpeg,image/png,image/webp" className="mt-2 block text-xs" onChange={(event) => selectPhoto(event.target.files?.[0] ?? null)} />
+              <input type="file" accept="image/jpeg,image/png,image/webp" aria-label="Employee photo file" className="mt-2 block max-w-full text-xs" onChange={(event) => selectPhoto(event.target.files?.[0] ?? null)} />
               {editing?.hasPhoto && <Button type="button" variant="secondary" className="mt-2 px-2.5 py-1.5 text-xs" loading={photoBusy} onClick={() => void clearPhoto()}>Remove photo</Button>}
             </div>
           </div>

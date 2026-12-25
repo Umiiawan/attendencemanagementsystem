@@ -21,7 +21,24 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
 {
     public const int DefaultMaxConcurrentProbes = 16;
     public const int DefaultMaxCandidatesPerScan = 256;
-    public static readonly IReadOnlyList<int> DefaultPorts = new[] { 4370, 80, 443, 8000, 8080, 37777 };
+    public static readonly IReadOnlyList<int> DefaultPorts = new[] { 4370, 80, 443, 8000, 8080, 37777, 5011 };
+
+    // Test-only hook to make scan cancellation deterministic in browser tests. Zero in production.
+    private static readonly TimeSpan ProbeDelay = ReadProbeDelay();
+
+    private static TimeSpan ReadProbeDelay()
+    {
+        // Test-only hook: honored ONLY when the host environment is "Testing", so it cannot slow
+        // down production scanning.
+        var environment = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+            ?? Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT");
+        if (!string.Equals(environment, "Testing", StringComparison.OrdinalIgnoreCase)) return TimeSpan.Zero;
+
+        var raw = Environment.GetEnvironmentVariable("ATTENDANCE_DISCOVERY_PROBE_DELAY_MS");
+        return int.TryParse(raw, out var milliseconds) && milliseconds is > 0 and <= 5000
+            ? TimeSpan.FromMilliseconds(milliseconds)
+            : TimeSpan.Zero;
+    }
 
     private static readonly IReadOnlyDictionary<int, string> PortHints = new Dictionary<int, string>
     {
@@ -30,7 +47,8 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
         [443] = "https",
         [8000] = "http-alt",
         [8080] = "http-alt",
-        [37777] = "dahua-tcp"
+        [37777] = "dahua-tcp",
+        [5011] = "anviz-local-api-hint"
     };
 
     private readonly ILogger<BoundedNetworkDiscovery> _logger;
@@ -43,7 +61,7 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
 
     public BoundedNetworkDiscovery(ILogger<BoundedNetworkDiscovery> logger, INeighborTableProvider neighbors)
         : this(logger, neighbors, DefaultPorts, DefaultMaxConcurrentProbes, DefaultMaxCandidatesPerScan,
-              TimeSpan.FromMilliseconds(800), TimeSpan.FromSeconds(60))
+              TimeSpan.FromMilliseconds(450), TimeSpan.FromSeconds(60))
     { }
 
     public BoundedNetworkDiscovery(
@@ -83,8 +101,24 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
         IReadOnlyCollection<IPAddress>? knownAddresses,
         CancellationToken cancellationToken)
     {
+        var batch = await DiscoverBatchAsync(interfaces, knownAddresses, cancellationToken);
+        if (!batch.Completed)
+            throw new OperationCanceledException("Discovery did not complete before cancellation or the scan deadline.", cancellationToken);
+        return batch.Candidates;
+    }
+
+    /// <summary>
+    /// Layered discovery that also reports whether every planned probe completed. Partial results are
+    /// returned when the scan deadline or cancellation interrupts the scan, so callers can report an
+    /// incomplete scan without discarding the candidates already found.
+    /// </summary>
+    public async Task<DiscoveryBatch> DiscoverBatchAsync(
+        IEnumerable<NetworkInterfaceInfo> interfaces,
+        IReadOnlyCollection<IPAddress>? knownAddresses,
+        CancellationToken cancellationToken, Action<int, int>? reportProgress = null)
+    {
         var interfaceList = interfaces.Where(i => i is not null).ToList();
-        if (interfaceList.Count == 0) return Array.Empty<NetworkCandidate>();
+        if (interfaceList.Count == 0) return new DiscoveryBatch(Array.Empty<NetworkCandidate>(), true);
 
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadlineCts.CancelAfter(_scanDeadline);
@@ -94,9 +128,9 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
         var neighbors = await CollectNeighborsAsync(interfaceList, token);
         var plan = BuildProbePlan(targets, neighbors, knownAddresses ?? Array.Empty<IPAddress>(), interfaceList);
 
-        var openPorts = await ProbeAsync(plan, token);
-
-        return BuildCandidates(plan, openPorts);
+        _logger.LogInformation("Discovery planned {Targets} targets and {Probes} TCP probes", plan.Count, plan.Count * _ports.Count);
+        var (openPorts, completed) = await ProbeAsync(plan, token, reportProgress);
+        return new DiscoveryBatch(BuildCandidates(plan, openPorts).ToList(), completed);
     }
 
     // ------------------------------------------------------------------ target collection
@@ -105,86 +139,64 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
     {
         var targets = new List<(IPAddress Address, NetworkInterfaceInfo Interface)>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var interfaceInfo in interfaces)
+        // Interleave address ranges so a large first interface cannot consume the entire budget.
+        // Prefer configured RFC1918 LANs over fallback link-local ranges, then interleave within each group.
+        foreach (var linkLocal in new[] { false, true })
         {
-            foreach (var range in CalculatePermittedRanges(interfaceInfo))
+            var ranges = interfaces.SelectMany(info => CalculatePermittedRanges(info, linkLocal)
+                .Select(range => (Interface: info, Iterator: range.GetEnumerator()))).ToList();
+            try
             {
-                foreach (var address in range)
+                bool advanced;
+                do
                 {
-                    if (targets.Count >= _maxCandidatesPerScan) break;
-                    if (seen.Add(CandidateKey(address, interfaceInfo))) targets.Add((address, interfaceInfo));
-                }
-                if (targets.Count >= _maxCandidatesPerScan) break;
+                    advanced = false;
+                    foreach (var (info, iterator) in ranges)
+                    {
+                        if (targets.Count >= _maxCandidatesPerScan) break;
+                        if (!iterator.MoveNext()) continue;
+                        advanced = true;
+                        var address = iterator.Current;
+                        if (!SubnetCalculator.IsPrivateOrLinkLocal(address) || IPAddress.IsLoopback(address) ||
+                            interfaces.Any(i => i.IPv4Addresses.Contains(address))) continue;
+                        if (seen.Add(CandidateKey(address, info))) targets.Add((address, info));
+                    }
+                } while (advanced && targets.Count < _maxCandidatesPerScan);
             }
-            if (targets.Count >= _maxCandidatesPerScan) break;
+            finally { foreach (var range in ranges) range.Iterator.Dispose(); }
         }
         return targets;
     }
 
-    private List<IEnumerable<IPAddress>> CalculatePermittedRanges(NetworkInterfaceInfo interfaceInfo)
+    private List<IEnumerable<IPAddress>> CalculatePermittedRanges(NetworkInterfaceInfo interfaceInfo, bool linkLocal)
     {
         var ranges = new List<IEnumerable<IPAddress>>();
-        for (var index = 0; index < interfaceInfo.IPv4Addresses.Count; index++)
+        foreach (var (address, prefix) in interfaceInfo.LocalSubnets)
         {
-            var address = interfaceInfo.IPv4Addresses[index];
-            if (address.AddressFamily != AddressFamily.InterNetwork) continue;
-            if (address.Equals(IPAddress.Loopback)) continue;
-            if (IsPublicOrMulticast(address)) continue;
-
-            if (IsLinkLocal(address))
-            {
-                ranges.Add(EnumerateLinkLocalRange(address));
-                continue;
-            }
-
-            var prefix = index < interfaceInfo.IPv4PrefixLengths.Count ? interfaceInfo.IPv4PrefixLengths[index] : 24;
-            prefix = Math.Clamp(prefix, 8, 32);
-            var network = CalculateNetworkAddress(address, prefix);
-            ranges.Add(EnumeratePrivateRange(network, prefix));
+            if (SubnetCalculator.IsLinkLocal(address) != linkLocal) continue;
+            // Large networks are sampled around the local address, never broadened beyond the real mask.
+            var effectivePrefix = Math.Max(prefix, 24);
+            var network = SubnetCalculator.NetworkAddress(address, effectivePrefix);
+            ranges.Add(EnumeratePrivateRange(network, effectivePrefix));
         }
         return ranges;
     }
 
-    private static bool IsPublicOrMulticast(IPAddress address)
-    {
-        var bytes = address.GetAddressBytes();
-        if (bytes.Length != 4) return true;
-        if (bytes[0] >= 224 && bytes[0] <= 239) return true; // multicast
-        return !SubnetCalculator.IsPrivateOrLinkLocal(address);
-    }
-
-    private static bool IsLinkLocal(IPAddress address) => SubnetCalculator.IsLinkLocal(address);
-
-    private static IPAddress CalculateNetworkAddress(IPAddress address, int prefixLength)
-    {
-        var bytes = address.GetAddressBytes();
-        var network = new byte[4];
-        var fullOctets = prefixLength / 8;
-        Array.Copy(bytes, 0, network, 0, fullOctets);
-        if (prefixLength % 8 > 0)
-        {
-            var mask = (byte)(0xFF << (8 - prefixLength % 8) & 0xFF);
-            network[fullOctets] = (byte)(bytes[fullOctets] & mask);
-        }
-        return new IPAddress(network);
-    }
-
     private static IEnumerable<IPAddress> EnumeratePrivateRange(IPAddress network, int prefixLength)
     {
+        if (prefixLength == 32) yield break;
+        if (prefixLength == 31)
+        {
+            var value = ToUInt32(network.GetAddressBytes());
+            yield return FromUInt32(value);
+            yield return FromUInt32(value + 1);
+            yield break;
+        }
         var hostBits = 32 - prefixLength;
         var maxHosts = Math.Min((1L << hostBits) - 1, 257L);
         var networkValue = ToUInt32(network.GetAddressBytes());
         for (long host = 1; host < maxHosts && host <= 256; host++)
             yield return FromUInt32(networkValue | (uint)host);
-    }
-
-    private static IEnumerable<IPAddress> EnumerateLinkLocalRange(IPAddress baseAddress)
-    {
-        // Never walk the full 169.254.0.0/16: stay on the current /24, at most 254 targets.
-        var bytes = baseAddress.GetAddressBytes();
-        var network = (uint)(bytes[0] << 24 | bytes[1] << 16 | bytes[2] << 8);
-        for (uint host = 1; host < 255; host++)
-            yield return FromUInt32(network | host);
     }
 
     private static uint ToUInt32(byte[] bytes)
@@ -214,16 +226,13 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
     }
 
     private static bool IsWithinAnyInterface(IPAddress address, IReadOnlyList<NetworkInterfaceInfo> interfaces)
-        => interfaces.Any(info => FindSubnetFor(info, address) is not null);
+        => interfaces.Any(info => info.SourceFor(address) is not null);
 
     private static (IPAddress Network, int Prefix)? FindSubnetFor(NetworkInterfaceInfo info, IPAddress address)
     {
-        for (var index = 0; index < info.IPv4Addresses.Count; index++)
-        {
-            var prefix = index < info.IPv4PrefixLengths.Count ? info.IPv4PrefixLengths[index] : 24;
-            if (SubnetCalculator.Contains(SubnetCalculator.NetworkAddress(info.IPv4Addresses[index], prefix), prefix, address))
-                return (SubnetCalculator.NetworkAddress(info.IPv4Addresses[index], prefix), prefix);
-        }
+        foreach (var (source, prefix) in info.LocalSubnets.OrderByDescending(pair => pair.Prefix))
+            if (SubnetCalculator.Contains(source, prefix, address))
+                return (SubnetCalculator.NetworkAddress(source, prefix), prefix);
         return null;
     }
 
@@ -249,24 +258,27 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
 
         void Add(ProbeTarget target)
         {
+            if (byAddress.Count >= _maxCandidatesPerScan) return;
             var key = CandidateKey(target.Address, target.Interface);
             if (byAddress.ContainsKey(key)) return;
             byAddress[key] = target;
             order.Add(key);
-            if (byAddress.Count >= _maxCandidatesPerScan) return;
         }
 
         // Priority 1: previously registered device addresses (probing is explicitly authorized).
         foreach (var known in knownAddresses.Distinct())
         {
-            var iface = FindInterfaceFor(known, interfaces) ?? interfaces[0];
+            if (!SubnetCalculator.IsPrivateOrLinkLocal(known) || known.Equals(IPAddress.Loopback)) continue;
+            var iface = FindInterfaceFor(known, interfaces);
+            if (iface is null) continue;
             Add(new ProbeTarget(known, iface, null, new[] { "registered" }, true));
         }
 
         // Priority 2: fresh neighbor / ARP entries (with MAC evidence).
         foreach (var neighbor in neighbors.Values)
         {
-            var iface = FindInterfaceFor(neighbor.Address, interfaces) ?? interfaces[0];
+            var iface = FindInterfaceFor(neighbor.Address, interfaces);
+            if (iface is null) continue;
             Add(new ProbeTarget(neighbor.Address, iface, neighbor.MacAddress, new[] { neighbor.EvidenceSource }, false));
         }
 
@@ -283,25 +295,18 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
     private static NetworkInterfaceInfo? FindInterfaceFor(IPAddress address, IReadOnlyList<NetworkInterfaceInfo> interfaces)
     {
         foreach (var info in interfaces)
-        {
-            for (var index = 0; index < info.IPv4Addresses.Count; index++)
-            {
-                var prefix = index < info.IPv4PrefixLengths.Count ? info.IPv4PrefixLengths[index] : 24;
-                if (SubnetCalculator.Contains(SubnetCalculator.NetworkAddress(info.IPv4Addresses[index], prefix), prefix, address))
-                    return info;
-            }
-        }
+            if (info.SourceFor(address) is not null && !info.IPv4Addresses.Contains(address)) return info;
         return null;
     }
 
-    private async Task<Dictionary<string, List<int>>> ProbeAsync(IReadOnlyList<ProbeTarget> plan, CancellationToken cancellationToken)
+    private async Task<(Dictionary<string, List<int>> OpenPorts, bool Completed)> ProbeAsync(IReadOnlyList<ProbeTarget> plan, CancellationToken cancellationToken, Action<int, int>? reportProgress)
     {
         var openPorts = new ConcurrentDictionary<string, ConcurrentBag<int>>(StringComparer.Ordinal);
 
         var probes = new List<(ProbeTarget Target, int Port)>();
-        foreach (var target in plan)
+        foreach (var port in _ports)
         {
-            foreach (var port in _ports)
+            foreach (var target in plan)
             {
                 probes.Add((target, port));
                 if (probes.Count >= MaxTotalProbes) break;
@@ -310,27 +315,36 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
         }
 
         using var semaphore = new SemaphoreSlim(_maxConcurrentProbes, _maxConcurrentProbes);
-        var tasks = probes.Select(probe => ProbeOneAsync(probe, openPorts, semaphore, cancellationToken)).ToList();
+        int completedCount = 0;
+        var progressGate = new object();
+        reportProgress?.Invoke(0, probes.Count);
+        void Completed()
+        {
+            lock (progressGate) reportProgress?.Invoke(++completedCount, probes.Count);
+        }
+        var tasks = probes.Select(probe => ProbeOneAsync(probe, openPorts, semaphore, cancellationToken, Completed)).ToList();
         await Task.WhenAll(tasks);
 
-        return openPorts.ToDictionary(pair => pair.Key, pair => pair.Value.OrderBy(p => p).ToList(), StringComparer.Ordinal);
+        var completed = !cancellationToken.IsCancellationRequested;
+        return (openPorts.ToDictionary(pair => pair.Key, pair => pair.Value.OrderBy(p => p).ToList(), StringComparer.Ordinal), completed);
     }
 
     private async Task ProbeOneAsync(
         (ProbeTarget Target, int Port) probe,
         ConcurrentDictionary<string, ConcurrentBag<int>> openPorts,
         SemaphoreSlim semaphore,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Action completed)
     {
-        await semaphore.WaitAsync(cancellationToken);
+        try { await semaphore.WaitAsync(cancellationToken); }
+        catch (OperationCanceledException) { return; } // scan cancelled or deadline elapsed
         try
         {
-            var source = probe.Target.Interface.IPv4Addresses.FirstOrDefault();
+            var source = probe.Target.Interface.SourceFor(probe.Target.Address);
+            if (source is null) return;
             var outcome = await ProbePortAsync(probe.Target.Address, probe.Port, source, _probeTimeout, cancellationToken);
             if (outcome == ProbeOutcome.Connected)
                 openPorts.GetOrAdd(CandidateKey(probe.Target.Address, probe.Target.Interface), _ => new ConcurrentBag<int>()).Add(probe.Port);
-            else
-                _logger.LogDebug("{Address}:{Port} probe outcome {Outcome}", probe.Target.Address, probe.Port, outcome);
+            if (outcome != ProbeOutcome.Cancelled && !cancellationToken.IsCancellationRequested) completed();
         }
         catch (OperationCanceledException)
         {
@@ -344,11 +358,12 @@ public class BoundedNetworkDiscovery : IDiscoveryProvider
 
     public virtual async Task<ProbeOutcome> ProbePortAsync(IPAddress address, int port, IPAddress? sourceAddress, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        using var tcpClient = sourceAddress is null ? new TcpClient() : new TcpClient(new IPEndPoint(sourceAddress, 0));
+        if (ProbeDelay > TimeSpan.Zero) await Task.Delay(ProbeDelay, cancellationToken);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(timeout);
         try
         {
+            using var tcpClient = sourceAddress is null ? new TcpClient() : new TcpClient(new IPEndPoint(sourceAddress, 0));
             await tcpClient.ConnectAsync(address, port, timeoutCts.Token);
             return ProbeOutcome.Connected;
         }

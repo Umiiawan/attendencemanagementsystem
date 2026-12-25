@@ -41,6 +41,10 @@ public enum CandidateReachability
     Unknown
 }
 
+/// <summary>Batch scan outcome. <see cref="Completed"/> is false when the scan stopped early
+/// (cancellation or deadline) and must not be reported as an exhaustive scan.</summary>
+public sealed record DiscoveryBatch(IReadOnlyList<NetworkCandidate> Candidates, bool Completed);
+
 public record NetworkCandidate
 {
     public IPAddress Address { get; }
@@ -53,6 +57,7 @@ public record NetworkCandidate
 
     // H09.2 additions. All are optional to preserve existing constructor call sites.
     public string? MacAddress { get; init; }
+    public string? HostName { get; init; }
     public IReadOnlyList<int> ObservedOpenPorts { get; init; } = Array.Empty<int>();
     public IReadOnlyList<string> EvidenceSources { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> ProtocolHints { get; init; } = Array.Empty<string>();

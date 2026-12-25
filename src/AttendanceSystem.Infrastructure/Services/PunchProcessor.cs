@@ -29,47 +29,148 @@ public sealed class PunchProcessor(
 
     // ---------------------------------------------------------------- ingestion
 
+    private sealed record PunchInput(PunchRecord Punch, string? StoredKey = null, Guid? SourceId = null);
+
     public async Task<int> StoreAndProcessAsync(Guid deviceId, IReadOnlyList<PunchRecord> punches, CancellationToken cancellationToken)
+        => (await StoreAndProcessDetailedAsync(deviceId, punches, cancellationToken)).Imported;
+
+    public Task<PunchIngestionResult> StoreAndProcessDetailedAsync(Guid deviceId, IReadOnlyList<PunchRecord> punches, CancellationToken cancellationToken)
+        => IngestAsync(deviceId, punches.Select(p => new PunchInput(p)).ToArray(), cancellationToken);
+
+    private async Task<PunchIngestionResult> IngestAsync(Guid deviceId, IReadOnlyList<PunchInput> inputs,
+        CancellationToken cancellationToken, Guid? manualEmployeeId = null)
     {
-        if (punches.Count == 0) return 0;
+        if (inputs.Count == 0) return new(0, 0, 0, 0, 0);
         var zone = await installationTimeZone.GetAsync(cancellationToken);
         await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
-
-        // Serialize ingestion (and the recompute it triggers) per device so concurrent syncs of the same
-        // device cannot race on the attendance_logs unique index or the summary upsert.
         if (db.Database.IsRelational())
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({"device:" + deviceId.ToString("N")}))", cancellationToken);
 
-        var codes = punches.Select(x => x.EmployeeCode.Trim().ToUpperInvariant()).Distinct(StringComparer.Ordinal).ToArray();
-        var employees = await db.Employees
-            .Where(x => x.Status == "active" && codes.Contains(x.EmpCode.ToUpper()))
-            .Select(x => new { x.Id, x.EmpCode, x.FullName })
-            .ToDictionaryAsync(x => x.EmpCode, StringComparer.OrdinalIgnoreCase, cancellationToken);
+        var codes = inputs.Select(x => x.Punch.EmployeeCode.Trim().ToUpperInvariant()).Distinct().ToArray();
+        var mappings = await db.EmployeeDeviceSyncs.AsNoTracking()
+            .Where(x => x.DeviceId == deviceId && x.DeviceUserId != null && x.Status == "mapped")
+            .Select(x => new { x.DeviceUserId, x.EmployeeId }).ToListAsync(cancellationToken);
+        var mappedIds = mappings.Select(x => x.EmployeeId).Distinct().ToArray();
+        var employees = await db.Employees.Where(x => x.Status == "active" &&
+            (codes.Contains(x.EmpCode.ToUpper()) || mappedIds.Contains(x.Id) || x.Id == manualEmployeeId)).ToListAsync(cancellationToken);
+        var exact = employees.GroupBy(x => x.EmpCode, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(x => x.Key, x => x.ToArray(), StringComparer.OrdinalIgnoreCase);
+        var byId = employees.ToDictionary(x => x.Id);
+
+        string EventKey(PunchInput input) => input.StoredKey ?? PunchIdentity.Compute(deviceId, input.Punch.EmployeeCode,
+            input.Punch.PunchTime, input.Punch.Direction, input.Punch.VendorEventId);
+        var keys = inputs.SelectMany(i => new[] { EventKey(i), LegacyZktecoKey(deviceId, i.Punch.EmployeeCode.Trim(), i.Punch) })
+            .Where(x => x != null).Distinct().ToArray();
+        var existing = (await db.AttendanceLogs.AsNoTracking()
+            .Where(x => x.DeviceId == deviceId && x.EventKey != null && keys.Contains(x.EventKey))
+            .Select(x => new { x.EventKey, x.RawPayload, x.EmployeeId }).ToListAsync(cancellationToken))
+            .ToDictionary(x => x.EventKey!, x => (x.RawPayload, x.EmployeeId));
+        var sourceIds = inputs.Where(i => i.SourceId.HasValue).Select(i => i.SourceId!.Value).ToArray();
+        var pending = await db.UnmatchedDeviceEvents.Where(x => x.DeviceId == deviceId && x.ResolvedAt == null &&
+            (keys.Contains(x.EventKey) || sourceIds.Contains(x.Id))).ToListAsync(cancellationToken);
 
         var changed = new HashSet<(Guid EmployeeId, DateOnly Date)>();
         var inserted = 0;
+        var duplicates = 0;
+        var quarantined = 0;
+        var stillPending = 0;
+        var recovered = 0;
+        var reasons = new Dictionary<string, int>();
+        void Unresolved(string reason) { reasons[reason] = reasons.GetValueOrDefault(reason) + 1; }
 
-        foreach (var punch in punches.OrderBy(x => x.PunchTime))
+        foreach (var input in inputs.OrderBy(x => x.Punch.PunchTime))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (input.SourceId is { } sourceId && !pending.Any(x => x.Id == sourceId && x.ResolvedAt == null)) continue;
+            var punch = input.Punch;
             var code = punch.EmployeeCode.Trim();
-            var eventKey = PunchIdentity.Compute(deviceId, code, punch.PunchTime, punch.Direction, punch.VendorEventId);
+            var eventKey = EventKey(input);
             var direction = PunchIdentity.NormalizeDirection(punch.Direction);
-
-            if (!employees.TryGetValue(code, out var employee))
+            var matchingMap = mappings.Where(x => x.DeviceUserId == code).Select(x => x.EmployeeId).Distinct().ToArray();
+            var candidates = exact.GetValueOrDefault(code) ?? [];
+            AppEmployee? employee = matchingMap.Length == 1 && byId.TryGetValue(matchingMap[0], out var mapped)
+                && candidates.All(x => x.Id == mapped.Id) ? mapped : null;
+            if (matchingMap.Length == 0 && candidates.Length == 1 && !mappings.Any(x => x.EmployeeId == candidates[0].Id))
+                employee = candidates[0];
+            if (manualEmployeeId is { } selected)
             {
-                await InsertQuarantinedAsync(deviceId, eventKey, code, punch, direction, cancellationToken);
+                // A manual choice does not override an existing conflicting scoped mapping or active exact identity.
+                employee = matchingMap.All(x => x == selected) && candidates.All(x => x.Id == selected) &&
+                    !mappings.Any(x => x.EmployeeId == selected && x.DeviceUserId != code)
+                    ? byId.GetValueOrDefault(selected) : null;
+            }
+
+            var legacyKey = LegacyZktecoKey(deviceId, code, punch);
+            var matchedPending = pending.Where(x => x.ResolvedAt == null && (x.Id == input.SourceId || x.EventKey == eventKey ||
+                (legacyKey != null && x.EventKey == legacyKey && SameZktecoPayload(x.RawPayload, punch.RawPayload)))).ToArray();
+            var known = existing.TryGetValue(eventKey, out var stored);
+            if (!known && legacyKey != null && legacyKey != eventKey && existing.TryGetValue(legacyKey, out var old)
+                && SameZktecoPayload(old.RawPayload, punch.RawPayload))
+            { known = true; stored = old; }
+
+            if (known)
+            {
+                // Same normalized key can collide when firmware records different raw states in the
+                // same second. Do not treat a contradictory known ZKTeco payload as an imported duplicate.
+                if (legacyKey != null && LegacyZktecoKey(deviceId, code, punch with { RawPayload = stored.RawPayload }) != null &&
+                    !SameZktecoPayload(stored.RawPayload, punch.RawPayload))
+                {
+                    Unresolved("event_key_payload_conflict");
+                    if (input.SourceId.HasValue || matchedPending.Length > 0) stillPending++;
+                    else if (await InsertQuarantinedAsync(deviceId, eventKey, code, punch, direction, cancellationToken)) quarantined++;
+                    else stillPending++;
+                    continue;
+                }
+                // Never resolve a quarantine row to an employee different from the already persisted punch.
+                if (employee is not null && stored.EmployeeId == employee.Id)
+                    foreach (var row in matchedPending)
+                    {
+                        if (legacyKey != null && LegacyZktecoKey(deviceId, code, punch with { RawPayload = row.RawPayload }) != null &&
+                            !SameZktecoPayload(row.RawPayload, punch.RawPayload)) continue;
+                        row.ResolvedAt = DateTimeOffset.UtcNow; row.ResolvedEmployeeId = employee.Id; recovered++;
+                    }
+                if (matchedPending.Any(x => x.ResolvedAt == null))
+                { stillPending++; Unresolved("existing_attendance_identity_conflict"); }
+                else duplicates++;
+                continue;
+            }
+
+            if (employee is null)
+            {
+                var reason = matchingMap.Length > 0 ? "mapping_conflict_or_inactive_employee" :
+                    candidates.Length > 1 ? "ambiguous_employee_code" :
+                    candidates.Length == 1 ? "employee_mapped_to_different_machine_id" : "no_exact_active_identity";
+                Unresolved(reason);
+                if (input.SourceId.HasValue || matchedPending.Length > 0) stillPending++;
+                else if (await InsertQuarantinedAsync(deviceId, eventKey, code, punch, direction, cancellationToken)) quarantined++;
+                else stillPending++;
                 continue;
             }
 
             var logId = Guid.NewGuid();
-            if (!await InsertAttendanceLogAsync(logId, employee.Id, deviceId, punch, eventKey, direction, cancellationToken)) continue;
-
+            if (!await InsertAttendanceLogAsync(logId, employee.Id, deviceId, punch, eventKey, direction, cancellationToken))
+            {
+                // Normally impossible under the device lock; do not falsely resolve evidence after a conflict.
+                stillPending++;
+                Unresolved("attendance_insert_conflict");
+                continue;
+            }
+            foreach (var row in matchedPending)
+            {
+                if (legacyKey != null && LegacyZktecoKey(deviceId, code, punch with { RawPayload = row.RawPayload }) != null &&
+                    !SameZktecoPayload(row.RawPayload, punch.RawPayload)) continue;
+                row.ResolvedAt = DateTimeOffset.UtcNow;
+                row.ResolvedEmployeeId = employee.Id;
+                recovered++;
+            }
+            existing[eventKey] = (punch.RawPayload, employee.Id);
             inserted++;
             changed.Add((employee.Id, TimeZoneResolver.ToLocalDate(zone, punch.PunchTime)));
             db.OutboxEvents.Add(OutboxEventFactory.Create("AttendancePunchReceived", eventId => new AttendanceLogDto(logId,
                 employee.Id, employee.EmpCode, employee.FullName, deviceId, punch.DoorId, punch.PunchTime,
-                punch.VerificationType, direction ?? "unknown", false) { EventId = eventId }));
+                punch.VerificationType, direction ?? "unknown", false) { EventId = eventId,
+                    EmployeeHasPhoto = employee.PhotoStorageKey != null, EmployeePhotoContentType = employee.PhotoContentType,
+                    EmployeePhotoUrl = employee.PhotoStorageKey == null ? null : $"/api/v1/employees/{employee.Id}/photo/{employee.PhotoStorageKey}" }));
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -78,71 +179,96 @@ public sealed class PunchProcessor(
                 await ProcessRangeAsync(date, date, group.Key, cancellationToken);
 
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-        return inserted;
+        return new(inserted, duplicates, quarantined, stillPending, recovered) { UnresolvedReasons = reasons };
     }
 
-    /// <summary>Replays quarantined device events whose employee code now resolves to an active employee.</summary>
+    private static bool SameZktecoPayload(string? first, string? second)
+    {
+        if (first is null || second is null) return false;
+        try
+        {
+            using var a = System.Text.Json.JsonDocument.Parse(first);
+            using var b = System.Text.Json.JsonDocument.Parse(second);
+            return new[] {"status", "punch", "recordSize"}.All(key =>
+                a.RootElement.TryGetProperty(key, out var left) && b.RootElement.TryGetProperty(key, out var right) &&
+                left.GetRawText() == right.GetRawText());
+        }
+        catch (System.Text.Json.JsonException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static string? LegacyZktecoKey(Guid deviceId, string code, PunchRecord punch)
+    {
+        if (punch.RawPayload is null || punch.VendorEventId is not null) return null;
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(punch.RawPayload);
+            var root = json.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                !root.TryGetProperty("recordSize", out var size) || !size.TryGetInt32(out var length) || length is not (16 or 40) ||
+                !root.TryGetProperty("status", out var status) || !status.TryGetByte(out var raw) ||
+                !root.TryGetProperty("punch", out _)) return null;
+            var oldDirection = raw switch { 0 or 3 or 4 => "in", 1 or 2 or 5 => "out", _ => "unknown" };
+            return PunchIdentity.Compute(deviceId, code, punch.PunchTime, oldDirection, null);
+        }
+        catch (System.Text.Json.JsonException) { return null; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    // Reuse the live resolver, duplicate protection, device lock and transactional outbox.
+    // The original quarantine fields are immutable. For known ZKTeco metadata, derive the corrected
+    // normalized fields and canonical identity; otherwise retain the persisted identity (including vendor IDs).
+    private static PunchInput RecoveryInput(AppUnmatchedDeviceEvent row, bool zkteco)
+    {
+        var punch = new PunchRecord(row.EmployeeCode, row.PunchTime, row.VerificationType, row.Direction, row.DoorId, row.RawPayload);
+        if (zkteco && row.RawPayload is not null)
+        {
+            try
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(row.RawPayload);
+                var root = document.RootElement;
+                if (root.TryGetProperty("recordSize", out var size) && size.TryGetInt32(out var length) && length is 16 or 40 &&
+                    root.TryGetProperty("status", out var status) && status.TryGetByte(out var verify) &&
+                    root.TryGetProperty("punch", out var state) && state.TryGetByte(out var direction))
+                {
+                    punch = punch with {
+                        VerificationType = AttendanceSystem.DAL.Drivers.ZKTecoDriver.DecodeVerification(verify),
+                        Direction = AttendanceSystem.DAL.Drivers.ZKTecoDriver.DecodeDirection(direction)
+                    };
+                    return new(punch, null, row.Id);
+                }
+            }
+            catch (System.Text.Json.JsonException) { }
+            catch (InvalidOperationException) { }
+        }
+        return new(punch, row.EventKey, row.Id);
+    }
+
     public async Task<int> ReprocessQuarantinedAsync(CancellationToken cancellationToken)
     {
-        var zone = await installationTimeZone.GetAsync(cancellationToken);
-        var pending = await db.UnmatchedDeviceEvents.Where(x => x.ResolvedAt == null).OrderBy(x => x.PunchTime).ToListAsync(cancellationToken);
-        if (pending.Count == 0) return 0;
-
-        var codes = pending.Select(x => x.EmployeeCode.Trim().ToUpperInvariant()).Distinct().ToArray();
-        var employees = await db.Employees
-            .Where(x => x.Status == "active" && codes.Contains(x.EmpCode.ToUpper()))
-            .Select(x => new { x.Id, x.EmpCode })
-            .ToDictionaryAsync(x => x.EmpCode, StringComparer.OrdinalIgnoreCase, cancellationToken);
-        if (employees.Count == 0) return 0;
-
-        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
-        var changed = new HashSet<(Guid EmployeeId, DateOnly Date)>();
+        var pending = await db.UnmatchedDeviceEvents.AsNoTracking().Where(x => x.ResolvedAt == null)
+            .OrderBy(x => x.PunchTime).ToListAsync(cancellationToken);
+        var deviceIds = pending.Select(x => x.DeviceId).Distinct().ToArray();
+        var zkteco = (await db.Devices.Where(x => deviceIds.Contains(x.Id) && x.Brand == "zkteco")
+            .Select(x => x.Id).ToListAsync(cancellationToken)).ToHashSet();
         var resolved = 0;
-        foreach (var row in pending)
-        {
-            if (!employees.TryGetValue(row.EmployeeCode.Trim(), out var employee)) continue;
-            var punch = new PunchRecord(row.EmployeeCode, row.PunchTime, row.VerificationType, row.Direction, row.DoorId, row.RawPayload);
-            var inserted = await InsertAttendanceLogAsync(Guid.NewGuid(), employee.Id, row.DeviceId, punch, row.EventKey,
-                PunchIdentity.NormalizeDirection(row.Direction), cancellationToken);
-            row.ResolvedAt = DateTimeOffset.UtcNow;
-            row.ResolvedEmployeeId = employee.Id;
-            resolved++;
-            if (inserted) changed.Add((employee.Id, TimeZoneResolver.ToLocalDate(zone, row.PunchTime)));
-        }
-
-        await db.SaveChangesAsync(cancellationToken);
-        foreach (var group in changed.GroupBy(x => x.EmployeeId))
-            foreach (var date in group.Select(x => x.Date).Distinct())
-                await ProcessRangeAsync(date, date, group.Key, cancellationToken);
-        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        foreach (var group in pending.GroupBy(x => x.DeviceId))
+            foreach (var batch in group.Chunk(500))
+                resolved += (await IngestAsync(group.Key, batch.Select(x => RecoveryInput(x, zkteco.Contains(group.Key))).ToArray(),
+                    cancellationToken)).RecoveredQuarantine;
         return resolved;
     }
 
-    /// <summary>Maps one unmatched device event to a chosen employee, inserts the punch exactly once and recomputes the day.</summary>
     public async Task<bool> MapQuarantinedEventAsync(Guid eventId, Guid employeeId, CancellationToken cancellationToken)
     {
-        var zone = await installationTimeZone.GetAsync(cancellationToken);
-        var row = await db.UnmatchedDeviceEvents.SingleOrDefaultAsync(x => x.Id == eventId, cancellationToken);
+        var row = await db.UnmatchedDeviceEvents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == eventId, cancellationToken);
         if (row is null) return false;
-        var employee = await db.Employees.SingleOrDefaultAsync(x => x.Id == employeeId && x.Status == "active", cancellationToken);
-        if (employee is null) return false;
-        if (row.ResolvedAt is not null)
-        {
-            if (row.ResolvedEmployeeId != employeeId) return false; // already mapped elsewhere: never rewrite evidence
-            return true; // idempotent repeat
-        }
-
-        await using var transaction = await BeginTransactionIfRelationalAsync(cancellationToken);
-        var punch = new PunchRecord(row.EmployeeCode, row.PunchTime, row.VerificationType, row.Direction, row.DoorId, row.RawPayload);
-        await InsertAttendanceLogAsync(Guid.NewGuid(), employee.Id, row.DeviceId, punch, row.EventKey,
-            PunchIdentity.NormalizeDirection(row.Direction), cancellationToken);
-        row.ResolvedAt = DateTimeOffset.UtcNow;
-        row.ResolvedEmployeeId = employee.Id;
-        await db.SaveChangesAsync(cancellationToken);
-        var date = TimeZoneResolver.ToLocalDate(zone, row.PunchTime);
-        await ProcessRangeAsync(date, date, employee.Id, cancellationToken);
-        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-        return true;
+        if (row.ResolvedAt is not null) return row.ResolvedEmployeeId == employeeId;
+        if (!await db.Employees.AnyAsync(x => x.Id == employeeId && x.Status == "active", cancellationToken)) return false;
+        var zkteco = await db.Devices.AnyAsync(x => x.Id == row.DeviceId && x.Brand == "zkteco", cancellationToken);
+        await IngestAsync(row.DeviceId, [RecoveryInput(row, zkteco)], cancellationToken, employeeId);
+        return await db.UnmatchedDeviceEvents.AsNoTracking().AnyAsync(x => x.Id == eventId && x.ResolvedEmployeeId == employeeId &&
+            x.ResolvedAt != null, cancellationToken);
     }
 
     private async Task<bool> InsertAttendanceLogAsync(Guid logId, Guid employeeId, Guid deviceId, PunchRecord punch,

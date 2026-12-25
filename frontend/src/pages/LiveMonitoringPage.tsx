@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { EmployeeAvatar } from '../components/ui/EmployeeAvatar';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, DoorOpen, RadioTower, ShieldAlert } from 'lucide-react';
 import { api, getErrorMessage } from '../lib/api';
@@ -74,10 +76,10 @@ export function LiveMonitoringPage() {
             : <ul className="max-h-80 divide-y divide-line overflow-y-auto">
               {stream.map((punch) => (
                 <li key={punch.id} className="flex items-center gap-3 px-4 py-2.5">
-                  <span className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-xs font-bold text-slate-600">{(punch.employeeName ?? '?').slice(0, 1)}</span>
+                  <EmployeeAvatar name={punch.employeeName} code={punch.employeeCode} photoUrl={punch.employeePhotoUrl} className="h-8 w-8 text-xs" />
                   <div className="min-w-0 flex-1"><p className="truncate text-sm text-ink">{punch.employeeName ?? punch.employeeCode ?? 'Unmatched badge'}</p>
                     <p className="text-xs text-slate-500">{punch.direction} · {punch.verificationType}</p></div>
-                  <time className="text-xs text-slate-400">{formatTime(punch.punchTime)}</time>
+                  <Link className="text-xs font-semibold text-accent" to={`/?attendanceLog=${punch.id}`}>View record</Link><time className="text-xs text-slate-400">{formatTime(punch.punchTime)}</time>
                 </li>
               ))}
             </ul>}

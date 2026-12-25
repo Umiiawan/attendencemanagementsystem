@@ -68,8 +68,10 @@ export function statusTone(status?: string | null): Tone {
     default: return 'slate';
   }
 }
-export function errorCodeText(code?: string | null): string {
-  if (!code) return '';
+export function errorCodeText(code?: string | number | null): string {
+  if (code === null || code === undefined || code === '' || code === 0) return '';
+  const names = ['None', 'UnsupportedOperation', 'UnsupportedPlatform', 'MissingSdk', 'NotImplemented', 'AuthenticationFailed', 'Forbidden', 'Timeout', 'NetworkUnreachable', 'InvalidResponse', 'IncompatibleFirmware', 'InvalidCredentials', 'Rejected', 'DeviceBusy', 'Canceled'];
+  const key = /^\d+$/.test(String(code)) ? names[Number(code)] ?? String(code) : String(code);
   const map: Record<string, string> = {
     MissingSdk: 'Vendor SDK not installed on the server',
     UnsupportedPlatform: 'This device driver is not supported on the server OS',
@@ -85,6 +87,6 @@ export function errorCodeText(code?: string | null): string {
     Forbidden: 'Not permitted by the device',
     DeviceBusy: 'Device is busy'
   };
-  return map[code] ?? code;
+  return map[key] ?? key;
 }
 export function today(): string { return localDate(); }

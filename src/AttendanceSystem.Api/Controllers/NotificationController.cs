@@ -36,12 +36,20 @@ public sealed class NotificationController(IDeviceNotificationService notificati
         return await notifications.MarkReadAsync(userId.Value, id, cancellationToken) ? NoContent() : NotFound();
     }
 
-    [HttpPost("read-all")]
-    public async Task<IActionResult> MarkAllRead([FromQuery] string? severity, [FromQuery] Guid? deviceId, CancellationToken cancellationToken)
+    [HttpPost("{id:guid}/acknowledge"), Authorize(Policy = "AdminOnly")]
+    public async Task<IActionResult> Acknowledge(Guid id, CancellationToken cancellationToken)
     {
         var userId = CurrentUserId();
         if (userId is null) return Unauthorized();
-        return Ok(new { marked = await notifications.MarkAllReadAsync(userId.Value, severity, deviceId, cancellationToken) });
+        return await notifications.AcknowledgeAsync(userId.Value, id, cancellationToken) ? NoContent() : NotFound();
+    }
+
+    [HttpPost("read-all")]
+    public async Task<IActionResult> MarkAllRead([FromQuery] string? severity, [FromQuery] Guid? deviceId, CancellationToken cancellationToken, [FromQuery] string? category = null)
+    {
+        var userId = CurrentUserId();
+        if (userId is null) return Unauthorized();
+        return Ok(new { marked = await notifications.MarkAllReadAsync(userId.Value, severity, deviceId, cancellationToken, category) });
     }
 
     private Guid? CurrentUserId()

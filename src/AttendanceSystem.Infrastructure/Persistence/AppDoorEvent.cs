@@ -25,7 +25,7 @@ public sealed class AppEmployeeDeviceSync
     public Guid Id { get; set; }
     public Guid EmployeeId { get; set; }
     public Guid DeviceId { get; set; }
-    public string Status { get; set; } = "pending"; // pending | synced | failed | unsupported
+    public string Status { get; set; } = "pending"; // pending | synced | failed | unsupported | mapped (local inbound identity)
     public DateTimeOffset? LastAttemptAt { get; set; }
     public DateTimeOffset? LastSuccessAt { get; set; }
     public string? LastError { get; set; }

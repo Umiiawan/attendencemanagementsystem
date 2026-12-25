@@ -42,7 +42,7 @@ public sealed class DoorEventIngestionService(AppDbContext db, ILogger<DoorEvent
         foreach (var item in events)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var door = ResolveDoor(doorLinks, item.DoorIndex);
+            var door = item.SkipDoorMapping ? null : ResolveDoor(doorLinks, item.DoorIndex);
             var employeeId = employees.TryGetValue(item.EmployeeCode.Trim(), out var id) ? id : (Guid?)null;
             var eventKey = ComputeKey(deviceId, item);
             var storedId = Guid.NewGuid();

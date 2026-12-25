@@ -1,3 +1,4 @@
+import { ThemeButton } from '../components/ui/ThemeButton';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { CalendarClock, CheckCircle2, ChevronRight, FileText, LockKeyhole, LogOut, ShieldAlert, ShieldCheck, UserRoundCheck } from 'lucide-react';
@@ -85,7 +86,7 @@ export function RenewalPage() {
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs text-slate-500">
-          <UserRoundCheck size={14} className="text-emerald-600" />
+          <ThemeButton /><UserRoundCheck size={14} className="text-emerald-600" />
           <span>Signed in as <b className="text-slate-700">{user?.fullName || user?.username}</b> · {user?.role}</span>
           <Button variant="ghost" className="px-2 py-1 text-xs" onClick={signOut}><LogOut size={14} />Logout</Button>
         </div>

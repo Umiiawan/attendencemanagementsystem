@@ -1,0 +1,78 @@
+\set ON_ERROR_STOP on
+\pset pager off
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SET LOCAL TIME ZONE 'UTC';
+
+-- Operator supplies device_ip via psql -v. No credentials, employee names, or raw buffers are selected.
+SELECT id AS device_id, model, firmware_version, time_zone, sync_cursor
+FROM devices WHERE ip_address = :'device_ip' AND brand = 'zkteco';
+
+SELECT m.device_id, m.device_user_id AS exact_machine_id, e.emp_code, e.status AS employee_status,
+       m.status AS mapping_status, m.last_attempt_at
+FROM employee_device_sync m
+JOIN devices d ON d.id = m.device_id
+JOIN employees e ON e.id = m.employee_id
+WHERE d.ip_address = :'device_ip' AND d.brand = 'zkteco'
+ORDER BY e.emp_code;
+
+-- The table has no persisted rejection-reason column. Derive the current identity decision
+-- using the exact device-scoped mapping and active code checks; do not assert historical cause.
+SELECT q.id AS quarantine_id, quote_literal(q.employee_code) AS decoded_machine_id,
+       length(q.employee_code) AS id_length,
+       q.punch_time AS utc_time, q.punch_time AT TIME ZONE 'Asia/Karachi' AS karachi_time,
+       q.verification_type, q.direction,
+       q.raw_payload->>'recordSize' AS record_size,
+       q.raw_payload->>'uid' AS internal_uid,
+       q.raw_payload->>'packedTime' AS packed_time,
+       q.raw_payload->>'status' AS raw_verification,
+       q.raw_payload->>'punch' AS raw_punch_state,
+       q.resolved_at, resolved.emp_code AS resolved_employee_code,
+       CASE
+         WHEN q.resolved_at IS NOT NULL THEN 'resolved_history'
+         WHEN map_match.n > 0 AND (map_match.n <> 1 OR map_match.active_n <> 1 OR map_match.conflict_n > 0)
+           THEN 'mapping_conflict_or_inactive_employee'
+         WHEN map_match.n = 1 THEN 'exact_device_mapping'
+         WHEN direct_match.n > 1 THEN 'ambiguous_employee_code'
+         WHEN direct_match.n = 1 AND direct_match.other_mapping THEN 'employee_mapped_to_different_machine_id'
+         WHEN direct_match.n = 1 THEN 'exact_active_employee_code'
+         ELSE 'no_exact_active_identity'
+       END AS current_identity_diagnosis,
+       EXISTS (SELECT 1 FROM attendance_logs a WHERE a.device_id = q.device_id AND a.event_key = q.event_key)
+         AS same_stored_event_key_exists
+FROM unmatched_device_events q
+JOIN devices d ON d.id = q.device_id
+LEFT JOIN employees resolved ON resolved.id = q.resolved_employee_id
+CROSS JOIN LATERAL (
+  SELECT count(*) AS n, count(*) FILTER (WHERE e.status = 'active') AS active_n,
+         count(*) FILTER (WHERE EXISTS (
+           SELECT 1 FROM employees other
+           WHERE other.status = 'active' AND upper(other.emp_code) = upper(btrim(q.employee_code)) AND other.id <> m.employee_id
+         )) AS conflict_n
+  FROM employee_device_sync m JOIN employees e ON e.id = m.employee_id
+  WHERE m.device_id = q.device_id AND m.status = 'mapped' AND m.device_user_id = btrim(q.employee_code)
+) map_match
+CROSS JOIN LATERAL (
+  SELECT count(*) AS n, coalesce(bool_or(EXISTS (
+    SELECT 1 FROM employee_device_sync m
+    WHERE m.device_id = q.device_id AND m.employee_id = e.id AND m.status = 'mapped' AND m.device_user_id IS NOT NULL
+  )), false) AS other_mapping
+  FROM employees e WHERE e.status = 'active' AND upper(e.emp_code) = upper(btrim(q.employee_code))
+) direct_match
+WHERE d.ip_address = :'device_ip' AND d.brand = 'zkteco'
+ORDER BY q.received_at DESC, q.id
+LIMIT 100;
+
+SELECT count(*) FILTER (WHERE q.resolved_at IS NULL) AS pending,
+       count(*) FILTER (WHERE q.resolved_at IS NOT NULL) AS resolved_history
+FROM unmatched_device_events q JOIN devices d ON d.id=q.device_id
+WHERE d.ip_address=:'device_ip' AND d.brand='zkteco';
+
+SELECT e.emp_code, a.punch_time AS utc_time, a.punch_time AT TIME ZONE 'Asia/Karachi' AS karachi_time,
+       a.verification_type, a.direction, a.raw_payload->>'status' AS raw_verification,
+       a.raw_payload->>'punch' AS raw_punch_state
+FROM attendance_logs a JOIN devices d ON d.id=a.device_id LEFT JOIN employees e ON e.id=a.employee_id
+WHERE d.ip_address=:'device_ip' AND d.brand='zkteco'
+ORDER BY a.punch_time DESC LIMIT 30;
+
+ROLLBACK;

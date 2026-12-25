@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
@@ -9,15 +9,17 @@ import { LicenseGate } from '../LicenseGate';
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
   const location = useLocation();
-  useEffect(() => { setMobileOpen(false); window.scrollTo({ top: 0 }); }, [location.pathname]);
+  useEffect(() => { setMobileOpen(false); mainRef.current?.scrollTo({ top: 0 }); }, [location.pathname]);
   return (
-    <div className="flex h-screen min-h-[600px] overflow-hidden bg-mist">
+    <div className="app-shell flex h-dvh overflow-hidden bg-mist">
+      <a className="skip-link" href="#main-content">Skip to content</a>
       <Sidebar collapsed={collapsed} mobileOpen={mobileOpen} onToggle={() => setCollapsed((value) => !value)} onCloseMobile={() => setMobileOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onOpenMobile={() => setMobileOpen(true)} />
-        <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-8">
-          <div className="mx-auto max-w-[1500px] space-y-5">
+        <main id="main-content" tabIndex={-1} ref={mainRef} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6 lg:px-8">
+          <div className="mx-auto max-w-[1600px] space-y-5">
             <SubscriptionBanner />
             <RestrictedModeBanner />
             <LicenseGate><Outlet /></LicenseGate>

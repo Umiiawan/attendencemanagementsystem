@@ -90,6 +90,13 @@ public sealed class SprintBRegressionTests(SprintBFixture fixture) : IClassFixtu
         var page = await employees.ListAsync(1, 1, null, null, null, suffix, default);
         Assert.Single(page.Items);
         Assert.Equal(2, page.Total);
+        Assert.Equal(first.Value.Id, page.Items.Single().Id);
+        var descending = await employees.ListAsync(1, 1, null, null, null, suffix, default, "name-desc");
+        Assert.Equal(second.Value.Id, descending.Items.Single().Id);
+        var secondPage = await employees.ListAsync(2, 1, null, null, null, suffix, default, "name-desc");
+        Assert.Equal(first.Value.Id, secondPage.Items.Single().Id);
+        var byCode = await employees.ListAsync(1, 1, null, null, null, suffix, default, "code");
+        Assert.Equal(first.Value.Id, byCode.Items.Single().Id);
         await employees.DeleteAsync(second.Value.Id, default);
         Assert.Equal("inactive", (await employees.GetAsync(second.Value.Id, default))!.Status);
     }

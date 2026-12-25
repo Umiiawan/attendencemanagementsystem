@@ -1,3 +1,4 @@
+import { ThemeButton } from '../components/ui/ThemeButton';
 import { useState, type FormEvent } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, Fingerprint, ShieldCheck } from 'lucide-react';
@@ -39,9 +40,9 @@ export function LoginPage() {
   }
 
   return (
-    <div className="grid min-h-screen bg-white lg:grid-cols-[1.05fr_.95fr]">
-      <div className="relative hidden overflow-hidden bg-[#101a2c] p-12 text-white lg:flex lg:flex-col lg:justify-between">
-        <div className="absolute -right-32 -top-32 h-96 w-96 rounded-full border border-white/10" />
+    <div className="auth-layout grid min-h-screen bg-white lg:grid-cols-[1.05fr_.95fr]">
+      <div className="auth-brand relative hidden overflow-hidden bg-[#101a2c] p-12 text-white lg:flex lg:flex-col lg:justify-between">
+
         <div className="flex items-center gap-3">
           <div className="grid h-11 w-11 place-items-center rounded-2xl bg-blue-600"><ShieldCheck size={20} /></div>
           <span className="font-bold tracking-wide">ATTENDANCE SYSTEM</span>
@@ -57,24 +58,24 @@ export function LoginPage() {
         </div>
         <p className="text-xs text-slate-500">© {new Date().getFullYear()} Attendance System</p>
       </div>
-      <div className="flex items-center justify-center px-5 py-10">
+      <div className="relative flex items-center justify-center px-5 py-16"><div className="absolute right-5 top-5"><ThemeButton /></div>
         <div className="w-full max-w-md">
           <div className="mb-6 lg:hidden"><div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-accent text-white"><ShieldCheck /></div></div>
-          <p className="text-sm font-semibold text-accent">WELCOME BACK</p>
-          <h2 className="mt-2 text-3xl font-semibold tracking-tight text-ink">Sign in to continue</h2>
-          <p className="mt-2 text-sm text-slate-500">Use the administrator account created during installation.</p>
+
+          <h2 className="mt-2 text-3xl font-semibold tracking-tight text-ink">Sign in to your workspace</h2>
+          <p className="mt-2 text-sm text-slate-500">Use your authorized local account.</p>
           <form onSubmit={submit} className="mt-7 space-y-4" noValidate>
             <label className="block space-y-1.5">
               <span className="text-sm font-medium text-slate-700">Username</span>
               <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required
-                className="w-full rounded-xl border border-line px-3.5 py-2.5 text-sm focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100" />
+                className="w-full rounded-lg border border-line bg-white px-3.5 py-2.5 text-sm focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100" />
             </label>
             <label className="block space-y-1.5">
               <span className="text-sm font-medium text-slate-700">Password</span>
               <span className="relative block">
                 <input type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)}
                   autoComplete="current-password" required
-                  className="w-full rounded-xl border border-line px-3.5 py-2.5 pr-11 text-sm focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100" />
+                  className="w-full rounded-lg border border-line bg-white px-3.5 py-2.5 pr-11 text-sm focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100" />
                 <button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? 'Hide password' : 'Show password'}
                   className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100">
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}

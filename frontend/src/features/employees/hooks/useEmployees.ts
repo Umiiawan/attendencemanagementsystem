@@ -8,11 +8,11 @@ export interface EmployeeInput {
   shiftId: string | null; punchPolicyId: string | null;
 }
 
-export function useEmployees(page: number, search: string, status: string) {
+export function useEmployees(page: number, search: string, status: string, department = "", sort = "name") {
   const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ['employees', page, search, status],
-    queryFn: async () => (await api.get<Page<EmployeeDto>>('/employees', { params: { page, pageSize: 15, search: search || undefined, status: status || undefined } })).data
+    queryKey: ['employees', page, search, status, department, sort],
+    queryFn: async () => (await api.get<Page<EmployeeDto>>('/employees', { params: { page, pageSize: 15, search: search || undefined, status: status || undefined, dept: department || undefined, sort } })).data
   });
   const create = useMutation({
     mutationFn: async (input: EmployeeInput) => (await api.post<EmployeeDto>('/employees', input)).data,

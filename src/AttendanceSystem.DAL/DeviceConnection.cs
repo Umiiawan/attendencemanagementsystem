@@ -8,7 +8,9 @@ public sealed record DeviceConnection(
     string? Password,
     int TimeoutSeconds = 5,
     string? TimeZone = null,
-    string? CommunicationKey = null);
+    string? CommunicationKey = null,
+    string? SourceAddress = null,
+    string? VendorDeviceId = null);
 
 public sealed record DeviceConnectionCheck(bool Connected, string Message, int? HttpStatusCode,
     AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode Code = AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode.None);
@@ -23,4 +25,7 @@ public sealed record DeviceEnrollmentResult(
     bool IsSupported = true,
     AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode Code = AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode.None);
 
-public sealed record ConnectedDevice(IDeviceDriver Driver, DeviceConnection Connection);
+public sealed record ConnectedDevice(IDeviceDriver Driver, DeviceConnection Connection)
+{
+    public long? ProbeLatencyMs { get; init; }
+}

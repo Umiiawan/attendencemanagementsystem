@@ -193,6 +193,10 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts");
+
                     b.Property<Guid>("AttendanceLogId")
                         .HasColumnType("uuid")
                         .HasColumnName("attendance_log_id");
@@ -218,6 +222,15 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("EmployeeId")
                         .HasColumnType("uuid")
                         .HasColumnName("employee_id");
+
+                    b.Property<DateTimeOffset?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("next_attempt_at");
+
+                    b.Property<string>("SourceUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)")
+                        .HasColumnName("source_url");
 
                     b.Property<string>("StorageKey")
                         .IsRequired()
@@ -432,6 +445,10 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                         .HasColumnName("config_json")
                         .HasDefaultValueSql("'{}'::jsonb");
 
+                    b.Property<long?>("ConnectionLatencyMs")
+                        .HasColumnType("bigint")
+                        .HasColumnName("connection_latency_ms");
+
                     b.Property<int>("ConsecutiveFailures")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("integer")
@@ -445,6 +462,11 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("CredentialsUpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("credentials_updated_at");
+
+                    b.Property<string>("FirmwareVersion")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("firmware_version");
 
                     b.Property<string>("IpAddress")
                         .IsRequired()
@@ -461,6 +483,10 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastAttemptAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_attempt_at");
+
+                    b.Property<DateTimeOffset?>("LastAttendanceSyncAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_attendance_sync_at");
 
                     b.Property<DateTime?>("LastConnectedAt")
                         .HasColumnType("timestamp with time zone")
@@ -508,6 +534,12 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)")
                         .HasColumnName("protocol");
+
+                    b.Property<bool>("ScheduledSyncEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("scheduled_sync_enabled");
 
                     b.Property<string>("SerialNumber")
                         .HasMaxLength(100)
@@ -557,6 +589,14 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid")
                         .HasColumnName("id");
+
+                    b.Property<DateTimeOffset?>("AcknowledgedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("acknowledged_at");
+
+                    b.Property<Guid?>("AcknowledgedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("acknowledged_by");
 
                     b.Property<string>("Category")
                         .IsRequired()
@@ -642,6 +682,57 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("idx_device_notification_reads_user");
 
                     b.ToTable("device_notification_reads", (string)null);
+                });
+
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDeviceSyncRun", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<int?>("AccessStored")
+                        .HasColumnType("integer")
+                        .HasColumnName("access_stored");
+
+                    b.Property<int?>("AttendanceStored")
+                        .HasColumnType("integer")
+                        .HasColumnName("attendance_stored");
+
+                    b.Property<DateTimeOffset?>("CancelRequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancel_requested_at");
+
+                    b.Property<string>("Code")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("code");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<string>("Stage")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("stage");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started_at");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StartedAt");
+
+                    b.HasIndex("DeviceId", "StartedAt");
+
+                    b.ToTable("device_sync_runs", (string)null);
                 });
 
             modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDiscoverySetting", b =>
@@ -1890,6 +1981,15 @@ namespace AttendanceSystem.Infrastructure.Persistence.Migrations
                     b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppUser", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("AttendanceSystem.Infrastructure.Persistence.AppDeviceSyncRun", b =>
+                {
+                    b.HasOne("AttendanceSystem.Infrastructure.Persistence.AppDevice", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

@@ -49,7 +49,7 @@ public sealed class EmployeeService : IEmployeeService
         string? status,
         Guid? accessLevelId,
         string? search,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string sort = "name")
     {
         var query = _dbContext.Employees.AsNoTracking();
         if (departmentId.HasValue)
@@ -83,9 +83,15 @@ public sealed class EmployeeService : IEmployeeService
 
         var total = await query.CountAsync(cancellationToken);
         var skip = Math.Min(((long)page - 1) * pageSize, int.MaxValue);
-        var rows = await RowQuery(query
-            .OrderBy(employee => employee.FullName)
-            .ThenBy(employee => employee.EmpCode)
+        // Sort before paging so directory order is consistent for all matching records.
+        var ordered = sort switch
+        {
+            "name-desc" => query.OrderByDescending(employee => employee.FullName).ThenBy(employee => employee.EmpCode),
+            "code" => query.OrderBy(employee => employee.EmpCode).ThenBy(employee => employee.FullName),
+            _ => query.OrderBy(employee => employee.FullName).ThenBy(employee => employee.EmpCode)
+        };
+        var rows = await RowQuery(ordered
+            .ThenBy(employee => employee.Id)
             .Skip((int)skip)
             .Take(pageSize))
             .ToListAsync(cancellationToken);
@@ -729,19 +735,7 @@ public sealed class EmployeeService : IEmployeeService
         if (employee is null)
             return Result<EmployeePhotoDto>.Fail("Employee was not found.", "NOT_FOUND");
 
-        // Delete existing photo if any
-        if (!string.IsNullOrWhiteSpace(employee.PhotoStorageKey))
-        {
-            try
-            {
-                await _photoStorage.DeleteAsync(employee.Id, employee.PhotoStorageKey, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to delete existing photo for employee {EmployeeId}", id);
-            }
-        }
-
+        var previousKey = employee.PhotoStorageKey;
         try
         {
             var storageKey = await _photoStorage.StoreAsync(employee.Id, stream, contentType, cancellationToken);
@@ -751,6 +745,11 @@ public sealed class EmployeeService : IEmployeeService
             employee.PhotoSizeBytes = stream.Length;
 
             await _dbContext.SaveChangesAsync(cancellationToken);
+            if (!string.IsNullOrWhiteSpace(previousKey))
+            {
+                try { await _photoStorage.DeleteAsync(employee.Id, previousKey, cancellationToken); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogWarning("Previous employee photo cleanup failed"); }
+            }
             await _auditService.LogAsync("employee.photo.upload", "Employee", employee.Id,
                 new { storageKey, contentType, stream.Length }, cancellationToken);
 

@@ -92,7 +92,7 @@ public sealed class NetworkDiagnosticsApiTests : IClassFixture<PostgreSqlFixture
         // 10.50.50.5 is on a different subnet than the mock 192.168.1.100/24 interface,
         // so a recommendation is produced and its address must be a JSON string.
         var response = await _client.PostAsJsonAsync("/api/v1/devices/network/diagnose",
-            new { InterfaceId = "eth0", ConnectionType = "auto", DeviceAddress = "10.50.50.5" });
+            new { InterfaceId = "eth0", ConnectionType = "direct-ethernet", DeviceAddress = "10.50.50.5", DevicePrefixLength = 24 });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -101,4 +101,92 @@ public sealed class NetworkDiagnosticsApiTests : IClassFixture<PostgreSqlFixture
         Assert.Equal(JsonValueKind.String, recommendation.GetProperty("address").ValueKind);
         Assert.False(string.IsNullOrWhiteSpace(recommendation.GetProperty("address").GetString()));
     }
+
+    [Fact]
+    public async Task Diagnose_AutoNeverSuggestsAddingAnAddress()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/network/diagnose",
+            new { InterfaceId = "eth0", ConnectionType = "auto", DeviceAddress = "10.50.50.5" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("DifferentSubnet", json.RootElement.GetProperty("status").GetString());
+        Assert.True(!json.RootElement.TryGetProperty("recommendation", out var recommendation) || recommendation.ValueKind == JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task Identify_RequiresAuthentication()
+    {
+        using var anonymous = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.UseEnvironment("Testing"));
+        using var client = anonymous.CreateClient();
+        var response = await client.PostAsJsonAsync("/api/v1/devices/discovery/identify",
+            new { Address = "192.168.1.5", InterfaceId = "eth0", ObservedOpenPorts = new[] { 80 } });
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Identify_PublicAddress_IsRejected()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/identify",
+            new { Address = "8.8.8.8", InterfaceId = "eth0", ObservedOpenPorts = new[] { 80 } });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Identify_AddressOutsideInterfaceSubnet_IsRejected()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/identify",
+            new { Address = "10.0.0.5", InterfaceId = "eth0", ObservedOpenPorts = new[] { 80 } });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Identify_UnknownInterface_ReturnsNotFound()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/identify",
+            new { Address = "192.168.1.5", InterfaceId = "missing", ObservedOpenPorts = new[] { 80 } });
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Identify_NoObservedPorts_IsRejected()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/identify",
+            new { Address = "192.168.1.5", InterfaceId = "eth0", ObservedOpenPorts = Array.Empty<int>() });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Authenticate_RequiresAuthentication()
+    {
+        using var anonymous = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.UseEnvironment("Testing"));
+        using var client = anonymous.CreateClient();
+        var response = await client.PostAsJsonAsync("/api/v1/devices/discovery/authenticate",
+            new { Address = "192.168.1.5", InterfaceId = "eth0", Protocol = "zkteco", CommunicationKey = "123456" });
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Authenticate_PublicAddress_IsRejected()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/authenticate",
+            new { Address = "8.8.8.8", InterfaceId = "eth0", Protocol = "zkteco", CommunicationKey = "123456" });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Authenticate_AddressOutsideInterfaceSubnet_IsRejected()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/authenticate",
+            new { Address = "10.0.0.5", InterfaceId = "eth0", Protocol = "zkteco", CommunicationKey = "123456" });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Authenticate_UnknownProtocol_IsRejected()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/authenticate",
+            new { Address = "192.168.1.5", InterfaceId = "eth0", Protocol = "made-up", CommunicationKey = "123456" });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
 }

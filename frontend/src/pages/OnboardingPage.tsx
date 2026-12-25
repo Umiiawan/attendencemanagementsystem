@@ -1,3 +1,4 @@
+import { ThemeButton } from '../components/ui/ThemeButton';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Building2, Check, CircleAlert, KeyRound, LockKeyhole, ShieldCheck, UserRoundCog } from 'lucide-react';
@@ -133,9 +134,9 @@ export function OnboardingPage() {
     }
   }
 
-  return <div className="grid min-h-screen bg-white lg:grid-cols-[.9fr_1.1fr]">
-    <aside className="relative hidden overflow-hidden bg-[#101a2c] p-12 text-white lg:flex lg:flex-col lg:justify-between">
-      <div className="absolute -right-24 -top-24 h-80 w-80 rounded-full border border-white/10" />
+  return <div className="auth-layout grid min-h-screen bg-white lg:grid-cols-[.9fr_1.1fr]">
+    <aside className="auth-brand relative hidden overflow-hidden bg-[#101a2c] p-12 text-white lg:flex lg:flex-col lg:justify-between">
+
       <div className="flex items-center gap-3">
         <div className="grid h-11 w-11 place-items-center rounded-2xl bg-blue-600"><ShieldCheck size={20} /></div>
         <div><p className="font-bold tracking-wide">{info.productName}</p><p className="text-xs text-slate-400">{info.companyName}</p></div>
@@ -158,7 +159,7 @@ export function OnboardingPage() {
       <p className="text-xs text-slate-500">No cloud dependency · No remote kill switch · Offline licensing</p>
     </aside>
 
-    <main className="flex items-center justify-center px-5 py-10">
+    <main className="relative flex items-center justify-center px-5 py-16"><div className="absolute right-5 top-5"><ThemeButton /></div>
       <div className="w-full max-w-lg">
         <div className="mb-6 flex items-center gap-3 lg:hidden">
           <div className="grid h-10 w-10 place-items-center rounded-xl bg-accent text-white"><ShieldCheck size={18} /></div>

@@ -21,6 +21,7 @@ export interface NetworkCandidate {
   type: string;
   unverifiedManufacturer: string | null;
   macAddress: string | null;
+  hostName: string | null;
   observedOpenPorts: number[];
   evidenceSources: string[];
   protocolHints: string[];
@@ -69,4 +70,67 @@ export interface DiagnosisRequest {
   connectionType: string;
   deviceAddress?: string;
   devicePrefixLength?: number;
+}
+
+export interface DeviceEvidence {
+  key: string;
+  source: string;
+  kind: string;
+  value: string | null;
+  observedAt: string;
+  port?: number | null;
+}
+
+export interface DeviceFingerprint {
+  address: string;
+  interfaceId: string | null;
+  state: string;
+  confidence: string;
+  manufacturer: string | null;
+  manufacturerHint: string | null;
+  model: string | null;
+  serialNumber: string | null;
+  firmwareVersion: string | null;
+  macAddress: string | null;
+  detectedProtocols: string[];
+  evidence: DeviceEvidence[];
+  capabilities: string[];
+  authenticationRequirement: string | null;
+  suggestedAction: string | null;
+  identifiedAt: string;
+  stage: string;
+}
+
+export interface AuthenticateRequest {
+  address: string;
+  interfaceId: string;
+  protocol: string;
+  port?: number | null;
+  username?: string | null;
+  password?: string | null;
+  communicationKey?: string | null;
+}
+
+export interface AuthenticationOutcome {
+  succeeded: boolean;
+  attendanceCapable: boolean;
+  accessEventsCapable: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  protocol: string | null;
+  authenticationRequirement: string | null;
+  metadata: {
+    manufacturer: string | null;
+    model: string | null;
+    serialNumber: string | null;
+    firmwareVersion: string | null;
+    macAddress: string | null;
+  } | null;
+}
+
+export interface IdentifyRequest {
+  address: string;
+  interfaceId: string;
+  observedOpenPorts: number[];
+  macAddress?: string | null;
 }

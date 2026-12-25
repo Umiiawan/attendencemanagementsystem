@@ -60,7 +60,13 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
         if (!stream.CanSeek)
         {
             var ms = new MemoryStream();
-            await stream.CopyToAsync(ms, cancellationToken);
+            var buffer = new byte[8192];
+            int read;
+            while ((read = await stream.ReadAsync(buffer, cancellationToken)) != 0)
+            {
+                if (ms.Length + read > MaxFileSizeBytes) throw new InvalidOperationException("Photo exceeds 5 MB.");
+                ms.Write(buffer, 0, read);
+            }
             stream = ms;
         }
 
@@ -78,6 +84,7 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
         var fullPath = GetFullPath(storageKey);
 
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        RestrictDirectory(Path.GetDirectoryName(fullPath)!);
 
         // Save the original
         stream.Position = 0;
@@ -202,6 +209,9 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
             using var codec = SKCodec.Create(skStream);
             if (codec is null)
                 return new PhotoValidationResult(false, "Invalid image file: the image could not be decoded.", 0, 0, 0, contentType);
+            var expected = contentType.ToLowerInvariant() switch { "image/jpeg" => SKEncodedImageFormat.Jpeg, "image/png" => SKEncodedImageFormat.Png, "image/webp" => SKEncodedImageFormat.Webp, _ => (SKEncodedImageFormat)(-1) };
+            if (codec.EncodedFormat != expected || codec.FrameCount != 1)
+                return new PhotoValidationResult(false, "Image format does not match the declared type or is animated.", 0, 0, bytes.Length, contentType);
             var info = codec.Info;
             if (info.Width <= 0 || info.Height <= 0)
                 return new PhotoValidationResult(false, "Invalid image file: image dimensions are invalid.", 0, 0, 0, contentType);

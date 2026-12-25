@@ -13,6 +13,7 @@ public static class NotificationCategories
     public const string RepeatedConnectionFailure = "repeated_connection_failure";
     public const string SynchronizationFailure = "synchronization_failure";
     public const string AttendanceRecoveryGap = "attendance_recovery_gap";
+    public const string MiddlewareUnavailable = "middleware_unavailable";
     public const string NetworkConfigurationRequired = "network_configuration_required";
     public const string DeviceIdentityMismatch = "device_identity_mismatch";
     public const string DiscoveredDeviceApproval = "discovered_device_approval";
@@ -30,7 +31,8 @@ public sealed record DeviceNotificationDto(
     Guid? EventId,
     DateTimeOffset? ResolvedAt,
     bool IsRead,
-    DateTimeOffset? ReadAt);
+    DateTimeOffset? ReadAt,
+    DateTimeOffset? AcknowledgedAt = null);
 
 public sealed record DeviceNotificationPage(
     IReadOnlyList<DeviceNotificationDto> Items,
@@ -56,5 +58,6 @@ public interface IDeviceNotificationService
     Task<DeviceNotificationPage> ListAsync(Guid userId, int page, int pageSize, string? severity, Guid? deviceId, bool? unreadOnly, string? category, CancellationToken cancellationToken = default);
     Task<int> UnreadCountAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<bool> MarkReadAsync(Guid userId, Guid notificationId, CancellationToken cancellationToken = default);
-    Task<int> MarkAllReadAsync(Guid userId, string? severity, Guid? deviceId, CancellationToken cancellationToken = default);
+    Task<bool> AcknowledgeAsync(Guid userId, Guid notificationId, CancellationToken cancellationToken = default);
+    Task<int> MarkAllReadAsync(Guid userId, string? severity, Guid? deviceId, CancellationToken cancellationToken = default, string? category = null);
 }

@@ -42,10 +42,10 @@ public sealed class AttendanceController(IAttendanceService attendanceService) :
     [HttpGet("logs")]
     public async Task<ActionResult<PagedResult<AttendanceLogDto>>> Logs(
         [FromQuery] DateOnly? date = null, [FromQuery] Guid? dept = null, [FromQuery, StringLength(20)] string? status = null,
-        [FromQuery] Guid? employeeId = null, [FromQuery] Guid? deviceId = null,
+        [FromQuery] Guid? employeeId = null, [FromQuery] Guid? deviceId = null, [FromQuery] Guid? logId = null,
         [FromQuery, Range(1, int.MaxValue)] int page = 1, [FromQuery, Range(1, 100)] int pageSize = 25,
         CancellationToken cancellationToken = default)
-        => Ok(await attendanceService.GetLogsAsync(date, dept, status, employeeId, deviceId, page, pageSize, cancellationToken));
+        => Ok(await attendanceService.GetLogsAsync(date, dept, status, employeeId, deviceId, page, pageSize, cancellationToken, logId));
 
     [HttpGet("monthly")]
     public async Task<ActionResult<AttendanceMonthlyDto>> Monthly([FromQuery, Range(2000, 2200)] int year,

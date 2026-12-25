@@ -15,6 +15,7 @@ public sealed record AttendanceLogDto(Guid Id, Guid? EmployeeId, string? Employe
     public string? EmployeePhotoUrl { get; init; }
     public bool EmployeeHasPhoto { get; init; }
     public string? EmployeePhotoContentType { get; init; }
+    public string? SnapshotUrl { get; init; }
     public string? AttendanceStatus { get; init; }
     public string? ShiftName { get; init; }
 }

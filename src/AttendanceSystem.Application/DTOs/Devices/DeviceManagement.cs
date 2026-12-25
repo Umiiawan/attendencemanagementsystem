@@ -68,9 +68,15 @@ public sealed record DeviceSyncRequest
 }
 
 public sealed record DeviceSyncResultDto(Guid DeviceId, bool Succeeded, DeviceErrorCode Code, string Message,
-    int PunchesStored, int DoorEventsStored, int Quarantined, int EmployeesSynced, DateTimeOffset CompletedAt);
+    int PunchesStored, int DoorEventsStored, int Quarantined, int EmployeesSynced, DateTimeOffset CompletedAt)
+{
+    public int AttendanceDuplicates { get; init; }
+    public int PendingQuarantine { get; init; }
+    public int RecoveredQuarantine { get; init; }
+}
 
 public sealed record SetDeviceEnabledRequest(bool Enabled);
+public sealed record SetDeviceScheduleRequest(bool Enabled, [property: Range(1, 3600)] int IntervalSeconds);
 
 /// <summary>Direct device-door command. Requires an explicit confirmation and a reason, and is fully audited.</summary>
 public sealed record DeviceDoorCommandRequest

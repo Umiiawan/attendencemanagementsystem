@@ -67,8 +67,20 @@ public sealed class DiscoveryApiTests : IClassFixture<PostgreSqlFixture>, IAsync
     [Fact]
     public async Task StartScan_ReturnsOk()
     {
+        var settings = await _client.PutAsJsonAsync("/api/v1/devices/discovery/settings", new SaveDiscoverySettingsRequest
+        {
+            AuthorizedInterfaceIds = new[] { "eth0" }
+        });
+        Assert.Equal(HttpStatusCode.OK, settings.StatusCode);
         var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/scan", new { InterfaceIds = new List<string> { "eth0" } });
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task StartScan_RejectsInterfaceWithoutAuthorization()
+    {
+        var response = await _client.PostAsJsonAsync("/api/v1/devices/discovery/scan", new { InterfaceIds = new List<string> { "eth0" } });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bell, CheckCheck, CircleAlert } from 'lucide-react';
+import { useAuthStore } from '../../../lib/auth';
 import { api, getErrorMessage } from '../../../lib/api';
 import { formatDateTime, formatRelativeTime } from '../../../lib/format';
 import { Button } from '../../../components/ui/Button';
@@ -10,17 +11,20 @@ import { Pagination } from '../../../components/ui/DataTable';
 import { EmptyState, ErrorState, Skeleton } from '../../../components/ui/primitives';
 import type { DeviceRow, Page } from '../../../lib/types';
 import {
-  useMarkAllNotificationsRead, useMarkNotificationRead, useNotifications
+  useAcknowledgeNotification, useMarkAllNotificationsRead, useMarkNotificationRead, useNotifications
 } from '../hooks/useNotifications';
 
 export function NotificationFeed() {
   const [page, setPage] = useState(1);
+  const [category, setCategory] = useState('');
   const [severity, setSeverity] = useState('');
   const [deviceId, setDeviceId] = useState('');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const pageSize = 10;
-  const notifications = useNotifications({ page, pageSize, severity, deviceId, unreadOnly });
+  const notifications = useNotifications({ page, pageSize, severity, deviceId, unreadOnly, category });
   const devices = useQuery({ queryKey: ['notifications', 'devices'], queryFn: async () => (await api.get<Page<DeviceRow>>('/devices', { params: { page: 1, pageSize: 100 } })).data });
+  const admin = useAuthStore(s => s.hasRole("admin"));
+  const acknowledge = useAcknowledgeNotification();
   const markRead = useMarkNotificationRead();
   const markAll = useMarkAllNotificationsRead();
 
@@ -29,6 +33,7 @@ export function NotificationFeed() {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 rounded-xl border border-line bg-slate-50/60 p-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+        <Select label="Category" value={category} onChange={(event) => changeFilter(() => setCategory(event.target.value))}><option value="">All categories</option><option value="attendance_snapshot_unavailable">Attendance snapshot</option></Select>
         <Select label="Severity" value={severity} onChange={(event) => changeFilter(() => setSeverity(event.target.value))}>
           <option value="">All severities</option>
           <option value="critical">Critical</option>
@@ -42,7 +47,7 @@ export function NotificationFeed() {
         <div className="flex flex-wrap items-center gap-3 pb-1">
           <Checkbox label="Unread only" checked={unreadOnly} onChange={(value) => changeFilter(() => setUnreadOnly(value))} />
           <Button variant="secondary" className="px-3 py-1.5 text-xs" loading={markAll.isPending}
-            onClick={() => markAll.mutate({ severity: severity || undefined, deviceId: deviceId || undefined })}>
+            onClick={() => markAll.mutate({ severity: severity || undefined, deviceId: deviceId || undefined, category: category || undefined })}>
             <CheckCheck size={14} />Mark all read
           </Button>
         </div>
@@ -71,9 +76,10 @@ export function NotificationFeed() {
                       {item.deviceName ? ` · ${item.deviceName}` : ''}
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-3">
-                      {item.category === 'discovered_device_approval'
+                      {item.category === 'attendance_snapshot_unavailable' && item.eventId ? <Link to={`/?attendanceLog=${item.eventId}`} className="text-xs font-semibold text-accent">Open attendance record</Link> : item.category === 'discovered_device_approval'
                         ? <Link to="/network-discovery" className="text-xs font-semibold text-accent">Review discovery</Link>
                         : item.deviceId && <Link to="/devices" className="text-xs font-semibold text-accent">Open device</Link>}
+                      {item.acknowledgedAt ? <span className="text-xs text-slate-500">Acknowledged {formatRelativeTime(item.acknowledgedAt)}</span> : admin && <Button variant="ghost" className="px-2 py-1 text-xs" loading={acknowledge.isPending} onClick={() => acknowledge.mutate(item.id)}>Acknowledge</Button>}
                       {!item.isRead && (
                         <Button variant="ghost" className="px-2 py-1 text-xs" loading={markRead.isPending} onClick={() => markRead.mutate(item.id)}>
                           Mark read
@@ -86,6 +92,7 @@ export function NotificationFeed() {
             ))}
           </ul>
         )}
+      {acknowledge.isError && <ErrorState message={getErrorMessage(acknowledge.error)}/>}
       {notifications.data && <Pagination page={page} pageSize={pageSize} total={notifications.data.total} onPage={setPage} />}
     </div>
   );

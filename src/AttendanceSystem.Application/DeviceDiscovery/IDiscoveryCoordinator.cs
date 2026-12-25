@@ -55,5 +55,6 @@ public enum ScanState
     Scanning,
     Completed,
     Cancelled,
-    Failed
+    Failed,
+    Incomplete
 }

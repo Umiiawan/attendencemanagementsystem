@@ -18,6 +18,7 @@ public sealed class OutboxEventDispatcher(
     IOptions<OutboxOptions> options,
     ILogger<OutboxEventDispatcher> logger) : BackgroundService
 {
+    private sealed record SnapshotPayload(Guid AttendanceLogId);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
     private DateTimeOffset _lastCleanup = DateTimeOffset.MinValue;
 
@@ -90,6 +91,13 @@ public sealed class OutboxEventDispatcher(
                 var payload = Deserialize<AttendanceLogDto>(item.Payload) with { EventId = item.Id };
                 await attendance.Clients.Group("admin").PunchReceived(payload);
                 await attendance.Clients.Group("hr").PunchReceived(payload);
+                break;
+            }
+            case "AttendanceSnapshotAvailable":
+            {
+                var payload = Deserialize<SnapshotPayload>(item.Payload);
+                await attendance.Clients.Group("admin").SnapshotAvailable(payload.AttendanceLogId, item.Id);
+                await attendance.Clients.Group("hr").SnapshotAvailable(payload.AttendanceLogId, item.Id);
                 break;
             }
             case "AttendanceSummaryUpdated":

@@ -14,6 +14,10 @@ public sealed class AppDevice
     public bool IsEnabled { get; set; } = true;
     public string? TimeZone { get; set; }
     public int TimeoutSeconds { get; set; } = 5;
+    public bool ScheduledSyncEnabled { get; set; } = true;
+    public DateTimeOffset? LastAttendanceSyncAt { get; set; }
+    public long? ConnectionLatencyMs { get; set; }
+    public string? FirmwareVersion { get; set; }
     public int SyncIntervalSeconds { get; set; } = 30;
     /// <summary>Last capability set reported by the driver (comma separated names). Informational only.</summary>
     public string? Capabilities { get; set; }

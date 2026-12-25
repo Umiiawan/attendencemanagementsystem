@@ -81,3 +81,12 @@ release/customer/*
 !release/customer/*.pdf
 !release/customer/release-notes.txt
 /frontend/C:/
+
+# Runtime attendance images and local verification artifacts; never publish customer data.
+**/employee_photos/
+**/attendance_snapshots/
+docs/verification/*-git-state.txt
+docs/verification/*-build-manifest.json
+# Local LAN captures may reveal device addresses and network topology.
+docs/screenshots/h09-authentication.png
+docs/screenshots/h09-fingerprinting.png

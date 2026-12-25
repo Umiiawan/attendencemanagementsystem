@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../../lib/api';
-import type { NetworkInterfaceInfo, DiscoveryScanStatus, NetworkCandidate, DiagnosisResult, DiagnosisRequest, DiscoverySettings } from '../types';
+import type { NetworkInterfaceInfo, DiscoveryScanStatus, NetworkCandidate, DiagnosisResult, DiagnosisRequest, DiscoverySettings, DeviceFingerprint, IdentifyRequest, AuthenticationOutcome, AuthenticateRequest } from '../types';
 
 export function useNetworkInterfaces() {
   return useQuery({
@@ -22,7 +23,7 @@ export function useScanStatus() {
     },
     refetchInterval: (query) => {
       const status = query.state.data;
-      return status?.state === 'Scanning' ? 1500 : false;
+      return status?.state === 'Scanning' ? 1500 : 5000;
     },
   });
 }
@@ -36,7 +37,7 @@ export function useScanResults() {
       return data;
     },
     enabled: status.data?.state !== 'Scanning',
-    refetchInterval: status.data?.state === 'Completed' ? 5000 : false,
+    refetchInterval: status.data?.state === 'Scanning' ? false : 5000,
   });
 }
 
@@ -47,6 +48,7 @@ export function useStartScan() {
       await api.post('/devices/discovery/scan', { InterfaceIds: interfaceIds });
     },
     onSuccess: () => {
+      queryClient.setQueryData(['discovery-results'], []);
       queryClient.invalidateQueries({ queryKey: ['discovery-status'] });
       queryClient.invalidateQueries({ queryKey: ['discovery-results'] });
     },
@@ -78,7 +80,7 @@ export function useSaveDiscoverySettings() {
   return useMutation({
     mutationFn: async (settings: Omit<DiscoverySettings, 'updatedAt' | 'lastCompletedScanAt' | 'lastScanState' | 'lastScanResultCount'>) =>
       (await api.put<DiscoverySettings>('/devices/discovery/settings', settings)).data,
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['discovery-settings'] })
+    onSuccess: (saved) => { queryClient.setQueryData(['discovery-settings'], saved); }
   });
 }
 
@@ -94,4 +96,41 @@ export function useDiagnose() {
       return data;
     },
   });
+}
+
+export function useIdentify() {
+  return useMutation({
+    mutationFn: async (request: IdentifyRequest): Promise<DeviceFingerprint> => {
+      const { data } = await api.post('/devices/discovery/identify', {
+        Address: request.address,
+        InterfaceId: request.interfaceId,
+        ObservedOpenPorts: request.observedOpenPorts,
+        MacAddress: request.macAddress ?? null,
+      });
+      return data;
+    },
+  });
+}
+
+export function useAuthenticate() {
+  // Credential-bearing requests must not enter the React Query mutation cache.
+  const [isPending, setIsPending] = useState(false);
+  const mutateAsync = async (request: AuthenticateRequest): Promise<AuthenticationOutcome> => {
+    setIsPending(true);
+    try {
+      const { data } = await api.post('/devices/discovery/authenticate', {
+        Address: request.address,
+        InterfaceId: request.interfaceId,
+        Protocol: request.protocol,
+        Port: request.port ?? null,
+        Username: request.username ?? null,
+        Password: request.password ?? null,
+        CommunicationKey: request.communicationKey ?? null,
+      });
+      return data;
+    } finally {
+      setIsPending(false);
+    }
+  };
+  return { isPending, mutateAsync };
 }

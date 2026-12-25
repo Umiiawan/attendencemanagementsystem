@@ -100,7 +100,7 @@ export function SettingsPage() {
                   onChange={(event) => setPrivacyForm({ ...privacyForm, snapshotRetentionDays: Number(event.target.value) })} />
               </div>
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                Snapshot collection is disabled by default and remains blocked until a verified device adapter is available. Snapshot retention never deletes employee profile photos or attendance records. Expired snapshot files are cleaned by the Worker under an explicit audit event.
+                Snapshot collection is disabled by default. Hikvision event-linked attendance pictures are requested only when the terminal provides an authorized local URL; physical model compatibility must be verified. Snapshot retention never deletes employee profile photos or attendance records. Expired snapshot files are cleaned by the Worker under an explicit audit event.
               </div>
               <div className="flex justify-end"><Button variant="secondary" loading={savePrivacy.isPending} onClick={() => void savePrivacy.mutateAsync()}>Save image privacy</Button></div>
             </div>

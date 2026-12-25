@@ -92,7 +92,7 @@ public class NetworkDiagnosticsTests
     }
 
     [Fact]
-    public void IpRecommendation_ExcludesExistingComputerAddresses()
+    public void IpRecommendation_DoesNotRecommendForSameSubnet()
     {
         var interfaceInfo = MakeInterface(ipv4: "192.168.2.100");
         var deviceAddr = IPAddress.Parse("192.168.2.201");
@@ -101,7 +101,6 @@ public class NetworkDiagnosticsTests
             interfaceInfo, deviceAddr, 24,
             new List<IPAddress> { IPAddress.Parse("192.168.2.100") });
 
-        Assert.NotNull(recommendation);
-        Assert.NotEqual("192.168.2.100", recommendation!.Address.ToString());
+        Assert.Null(recommendation);
     }
 }

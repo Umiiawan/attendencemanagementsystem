@@ -10,13 +10,15 @@ using AttendanceSystem.Infrastructure.Licensing;
 using AttendanceSystem.Infrastructure.Persistence;
 using AttendanceSystem.Infrastructure.Services;
 using AttendanceSystem.Infrastructure.Realtime;
-using AttendanceSystem.Application.Abstractions;
 using AttendanceSystem.Application.DTOs.Images;
 using AttendanceSystem.Application.DTOs.Notifications;
 using AttendanceSystem.Application.Common.Network;
 using AttendanceSystem.Application.Common.Network.Discovery;
 using AttendanceSystem.Application.DeviceDiscovery;
+using AttendanceSystem.Application.DeviceFingerprinting;
+using AttendanceSystem.Infrastructure.DeviceFingerprinting;
 using AttendanceSystem.Infrastructure.Network;
+using AttendanceSystem.Infrastructure.Network.Discovery;
 using AttendanceSystem.Application.Time;
 using AttendanceSystem.Infrastructure.Time;
 using AttendanceSystem.Infrastructure.Security;
@@ -78,9 +80,33 @@ public static class DependencyInjection
         services.AddSingleton<INetworkInterfaceMonitor>(provider => provider.GetRequiredService<NetworkInterfaceMonitor>());
         services.AddHostedService(provider => provider.GetRequiredService<NetworkInterfaceMonitor>());
         services.AddSingleton<IDiscoveryProvider, BoundedNetworkDiscovery>();
+        services.AddSingleton<IDiscoveryProvider, MdnsDiscoveryProvider>();
+        services.AddSingleton<IDiscoveryProvider, SsdpDiscoveryProvider>();
+        services.AddSingleton<IDiscoveryProvider, OnvifWsDiscoveryProvider>();
         services.AddSingleton<IDiscoveryCoordinator, DiscoveryCoordinator>();
         services.AddSingleton<INeighborTableProvider, NeighborTableProvider>();
         services.AddScoped<IKnownDeviceAddressProvider, RegisteredDeviceAddressProvider>();
+        services.AddSingleton<LocalMacOuiProvider>(provider =>
+        {
+            var configuration = provider.GetRequiredService<IConfiguration>();
+            var environment = provider.GetRequiredService<Microsoft.Extensions.Hosting.IHostEnvironment>();
+            var path = configuration["MacOui:DatabasePath"];
+            if (string.IsNullOrWhiteSpace(path))
+                path = OperatingSystem.IsWindows()
+                    ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AttendanceSystem", "oui.csv")
+                    : System.IO.Path.Combine(environment.ContentRootPath, "data", "oui.csv");
+            return new LocalMacOuiProvider(path, provider.GetRequiredService<ILogger<LocalMacOuiProvider>>());
+        });
+        services.AddSingleton<IMacOuiProvider>(provider => provider.GetRequiredService<LocalMacOuiProvider>());
+        services.AddSingleton<IMacOuiRegistry>(provider => provider.GetRequiredService<LocalMacOuiProvider>());
+        services.AddSingleton<IProtocolIdentificationProvider, ZktecoIdentificationProvider>();
+        services.AddSingleton<IProtocolIdentificationProvider, ZktecoUdpIdentificationProvider>();
+        services.AddSingleton<IProtocolIdentificationProvider, HikvisionIdentificationProvider>();
+        services.AddSingleton<IProtocolIdentificationProvider, DahuaIdentificationProvider>();
+        services.AddSingleton<IProtocolIdentificationProvider, BioStar2IdentificationProvider>();
+        services.AddSingleton<IProtocolIdentificationProvider, AnvizLocalIdentificationProvider>();
+        services.AddSingleton<IDeviceFingerprintingService, DeviceFingerprintingService>();
+        services.AddSingleton<IIdentificationGuard, IdentificationGuard>();
         services.AddSingleton<AttendanceSystem.Infrastructure.Security.LoginAttemptLimiter>();
         services.AddSingleton<AttendanceSystem.Infrastructure.Security.ActivationRequestLimiter>();
         services.AddSingleton<AttendanceSystem.Infrastructure.Security.OwnerActivationLimiter>();

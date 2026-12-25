@@ -14,9 +14,9 @@ export function Skeleton({ rows = 5 }: { rows?: number }) {
 
 export function EmptyState({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
   return (
-    <div className="grid place-items-center py-14 px-6 text-center">
+    <div className="grid place-items-center py-10 px-5 text-center">
       <div>
-        <Inbox className="mx-auto text-slate-300" size={28} />
+        <Inbox className="mx-auto text-slate-400" size={28} />
         <p className="mt-3 font-medium text-slate-700">{title}</p>
         {description && <p className="mt-1 max-w-md text-sm text-slate-500">{description}</p>}
         {action && <div className="mt-4 flex justify-center">{action}</div>}
@@ -47,8 +47,8 @@ export function Tooltip({ text, children }: { text: string; children: ReactNode 
 
 export function SectionTitle({ title, action }: { title: string; action?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-      <h2 className="text-sm font-semibold text-ink">{title}</h2>
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+      <h2 className="text-[15px] font-semibold text-ink">{title}</h2>
       {action}
     </div>
   );

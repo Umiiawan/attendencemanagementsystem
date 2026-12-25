@@ -16,6 +16,7 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { DataTable, Pagination, Toolbar } from '../../components/ui/DataTable';
 import { Modal } from '../../components/ui/Modal';
+import { discoveryPrefill } from './discoveryPrefill';
 import { EmptyState, ErrorState } from '../../components/ui/primitives';
 import type { DeviceRow, DeviceSyncStatus, DoorEvent, EmployeeSyncStatus, Page } from '../../lib/types';
 
@@ -43,15 +44,22 @@ export function DevicesPage() {
   const [selected, setSelected] = useState<DeviceRow | null>(null);
   const [form, setForm] = useState<DeviceForm>(emptyForm);
   const [error, setError] = useState('');
+  const [inferred, setInferred] = useState(false);
   const [syncing, setSyncing] = useState<DeviceRow | null>(null);
   const [deleting, setDeleting] = useState<DeviceRow | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const editId = params.get('edit');
+    if (editId && admin) {
+      void api.get<DeviceRow>(`/devices/${editId}`).then(result => startEdit(result.data)).catch(error => toast(getErrorMessage(error), 'error'));
+      return;
+    }
     const ip = params.get('ip');
     if (!ip) return;
     setEditing(null);
-    setForm({ ...emptyForm, ipAddress: ip, port: Number(params.get('port')) || 80, protocol: params.get('protocol') || 'http' });
+    setInferred(true);
+    setForm({ ...emptyForm, ...discoveryPrefill(params) });
     setError('');
     setOpen(true);
   }, []);
@@ -88,8 +96,9 @@ export function DevicesPage() {
     onError: (mutationError) => toast(getErrorMessage(mutationError), 'error')
   });
 
-  function startCreate() { setEditing(null); setForm(emptyForm); setError(''); setOpen(true); }
+  function startCreate() { setInferred(false); setEditing(null); setForm(emptyForm); setError(''); setOpen(true); }
   function startEdit(device: DeviceRow) {
+    setInferred(false);
     setEditing(device);
     setError('');
     setForm({
@@ -142,21 +151,22 @@ export function DevicesPage() {
 
       <ModalForm open={open} title={editing ? 'Edit device' : 'Add device'} onClose={() => setOpen(false)}>
         <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
+          {inferred && <p className="rounded-xl border border-line p-3 text-sm">Manufacturer and transport are inferred from network hints, not verified. Use discovery’s Verify TCP/UDP workflow first. Manual registration does not verify compatibility; collection is disabled by default.</p>}
           <FormGrid>
             <Input label="Device name" required maxLength={100} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
-            <Select label="Manufacturer" value={form.brand} onChange={(event) => setForm({ ...form, brand: event.target.value, protocol: event.target.value === 'hikvision' ? 'http' : 'tcp', port: event.target.value === 'hikvision' ? 80 : 4370 })}>
-              <option value="hikvision">Hikvision (ISAPI)</option><option value="zkteco">ZKTeco (TCP/IP)</option>
+            <Select label="Manufacturer" value={form.brand} onChange={(event) => setForm({ ...form, brand: event.target.value, protocol: event.target.value === 'zkteco' ? 'tcp' : ['anviz-local','suprema-biostar2'].includes(event.target.value) ? 'https' : 'http', port: event.target.value === 'zkteco' ? 4370 : event.target.value === 'anviz-local' ? 5011 : event.target.value === 'suprema-biostar2' ? 443 : 80 })}>
+              <option value="hikvision">Hikvision (ISAPI)</option><option value="zkteco">ZKTeco (TCP/IP)</option><option value="dahua">Dahua CGI (access events only)</option><option value="anviz-local">Anviz Local Web API (local SDK service)</option><option value="suprema-biostar2">Suprema BioStar 2 (access only)</option><optgroup label="Unavailable — vendor SDK/documentation required">{['essl', 'realtime', 'nitgen', 'am/oem'].map(v => <option key={v} value={v} disabled>{v}</option>)}</optgroup>
             </Select>
           </FormGrid>
           <FormGrid>
             <Input label="Model" maxLength={50} value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} />
-            <Input label="Serial number" maxLength={100} value={form.serialNumber} onChange={(event) => setForm({ ...form, serialNumber: event.target.value })} />
+            <Input label={['anviz-local','suprema-biostar2'].includes(form.brand) ? "Middleware terminal ID" : "Serial number"} required={['anviz-local','suprema-biostar2'].includes(form.brand)} maxLength={100} value={form.serialNumber} onChange={(event) => setForm({ ...form, serialNumber: event.target.value })} />
           </FormGrid>
           <FormGrid columns={3}>
-            <Input label="IP address or hostname" required value={form.ipAddress} onChange={(event) => setForm({ ...form, ipAddress: event.target.value })} hint="Private LAN address recommended" />
+            <Input label={['anviz-local','suprema-biostar2'].includes(form.brand) ? "Local middleware IP" : "IP address or hostname"} required value={form.ipAddress} onChange={(event) => setForm({ ...form, ipAddress: event.target.value })} hint="Private LAN address recommended" />
             <Input label="Port" type="number" min={1} max={65535} value={form.port} onChange={(event) => setForm({ ...form, port: Number(event.target.value) })} />
             <Select label="Protocol" value={form.protocol} onChange={(event) => setForm({ ...form, protocol: event.target.value })}>
-              {['http', 'https', 'isapi', 'tcp', 'udp', 'sdk'].map((protocol) => <option key={protocol} value={protocol}>{protocol.toUpperCase()}</option>)}
+              {(['anviz-local','suprema-biostar2'].includes(form.brand) ? ['https'] : ['http', 'https', 'isapi', 'tcp', 'udp', 'sdk']).map((protocol) => <option key={protocol} value={protocol}>{protocol.toUpperCase()}</option>)}
             </Select>
           </FormGrid>
           <FormGrid columns={3}>
@@ -164,13 +174,14 @@ export function DevicesPage() {
             <Input label="Timeout (sec)" type="number" min={1} max={120} value={form.timeoutSeconds} onChange={(event) => setForm({ ...form, timeoutSeconds: Number(event.target.value) })} />
             <Input label="Sync interval (sec)" type="number" min={1} max={3600} value={form.syncIntervalSeconds} onChange={(event) => setForm({ ...form, syncIntervalSeconds: Number(event.target.value) })} />
           </FormGrid>
+          {['anviz-local','suprema-biostar2'].includes(form.brand) && <p className="rounded-xl border border-line p-3 text-sm">Configure the existing local middleware service, not the terminal IP. Use trusted HTTPS and the numeric terminal ID. One terminal per IP/port is currently supported. {form.brand === 'anviz-local' ? 'Connect the terminal in Anviz first and set its exact time zone; the local API password is required.' : 'Use a BioStar 2 local account with permission to list devices and search events. No attendance punches are imported.'}</p>}
           <Checkbox label="Device enabled (polled by the worker)" checked={form.isEnabled} onChange={(value) => setForm({ ...form, isEnabled: value })} />
           <div className="rounded-xl border border-line bg-slate-50 p-3">
             <p className="text-sm font-medium text-slate-700">Credentials {editing && <span className="font-normal text-slate-500">(leave blank to keep the stored values)</span>}</p>
             <div className="mt-2 grid gap-3 sm:grid-cols-3">
-              <Input label="Username" autoComplete="off" value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} />
+              <Input label="Username" disabled={form.brand === 'anviz-local'} autoComplete="off" value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} />
               <Input label="Password" type="password" autoComplete="new-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
-              <Input label="Communication key" autoComplete="off" value={form.communicationKey} onChange={(event) => setForm({ ...form, communicationKey: event.target.value })} />
+              <Input label="Communication key" type="password" disabled={['anviz-local','suprema-biostar2'].includes(form.brand)} autoComplete="off" value={form.communicationKey} onChange={(event) => setForm({ ...form, communicationKey: event.target.value })} />
             </div>
             <p className="mt-2 text-xs text-slate-500">Stored encrypted with the installation key. Values are write-only and never returned.</p>
           </div>
@@ -237,7 +248,7 @@ function Configuration({ device, onChanged, onEdit }: { device: DeviceRow; onCha
   return (
     <div className="space-y-4">
       <dl className="divide-y divide-line rounded-xl border border-line text-sm">
-        {[['Name', device.name], ['Manufacturer', device.brand], ['Model', device.model ?? '—'], ['Serial', device.serialNumber ?? '—'],
+        {[['Name', device.name], ['Adapter / protocol', device.brand], ['Model', device.model ?? '—'], [( ['anviz-local','suprema-biostar2'].includes(device.brand) ? 'Middleware terminal ID' : 'Serial'), device.serialNumber ?? '—'],
           ['Address', `${device.ipAddress}:${device.port}`], ['Protocol', device.protocol.toUpperCase()], ['Time zone', device.timeZone ?? 'Server default'],
           ['Timeout', `${device.timeoutSeconds}s`], ['Sync interval', `${device.syncIntervalSeconds}s`], ['Last connected', device.lastConnectedAt ? formatDateTime(device.lastConnectedAt) : 'Never'],
           ['Last seen', device.lastSeenAt ? formatDateTime(device.lastSeenAt) : 'Never'], ['Cursor', device.syncCursor ?? 'not set']].map(([label, value]) => (
@@ -245,7 +256,7 @@ function Configuration({ device, onChanged, onEdit }: { device: DeviceRow; onCha
         ))}
       </dl>
       <div className="flex flex-wrap items-center gap-3">
-        <Checkbox label="Device enabled" checked={enabled} onChange={(value) => { setEnabled(value); toggle.mutate(value); }} disabled={!admin || toggle.isPending} />
+          <Checkbox label="Device enabled" checked={enabled} onChange={(value) => { setEnabled(value); toggle.mutate(value); }} disabled={!admin || toggle.isPending} />
         <span className="text-xs text-slate-500">Disabled devices are skipped by the sync worker.</span>
         {admin && <Button variant="secondary" className="ml-auto" onClick={onEdit}>Edit device</Button>}
       </div>
@@ -304,7 +315,7 @@ function Capabilities({ device }: { device: DeviceRow }) {
 function Diagnostics({ device, onChanged }: { device: DeviceRow; onChanged: () => void }) {
   const toast = useToast();
   const run = useMutation({
-    mutationFn: async () => (await api.get(`/devices/${device.id}/diagnostics`)).data as { connected: boolean; code: string; message: string; info: { model?: string; serialNumber?: string; firmwareVersion?: string } | null; capabilities: string; checkedAt: string },
+    mutationFn: async () => (await api.get(`/devices/${device.id}/diagnostics`)).data as { connected: boolean; code: string | number; message: string; info: { model?: string; serialNumber?: string; firmwareVersion?: string } | null; capabilities: string; checkedAt: string },
     onSuccess: () => onChanged(),
     onError: (error) => toast(getErrorMessage(error), 'error')
   });
@@ -316,7 +327,7 @@ function Diagnostics({ device, onChanged }: { device: DeviceRow; onChanged: () =
           <div className={`rounded-xl p-3 text-sm ${run.data.connected ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'}`}>
             <p className="font-semibold">{run.data.connected ? 'Connection successful' : 'Connection failed'}</p>
             <p>{run.data.message}</p>
-            {run.data.code !== 'None' && <p className="mt-1 text-xs">Reason: {errorCodeText(run.data.code)}</p>}
+            {run.data.code !== 'None' && run.data.code !== 0 && <p className="mt-1 text-xs">Reason: {errorCodeText(run.data.code)}</p>}
           </div>
           {run.data.info && <dl className="divide-y divide-line rounded-xl border border-line text-sm">
             {[['Model', run.data.info.model], ['Serial', run.data.info.serialNumber], ['Firmware', run.data.info.firmwareVersion], ['Checked', formatDateTime(run.data.checkedAt)]].map(([label, value]) => (
@@ -335,8 +346,8 @@ function SyncPanel({ device, onChanged }: { device: DeviceRow; onChanged: () => 
   const [confirming, setConfirming] = useState(false);
   const status = useQuery({ queryKey: ['device-sync', device.id], queryFn: async () => (await api.get<DeviceSyncStatus>(`/devices/${device.id}/sync-status`)).data, refetchInterval: 15_000 });
   const sync = useMutation({
-    mutationFn: async (reason: string) => (await api.post(`/devices/${device.id}/sync`, { confirm: true, reason })).data as { succeeded: boolean; message: string; punchesStored: number; doorEventsStored: number; quarantined: number },
-    onSuccess: (result) => { toast(result.succeeded ? `${result.punchesStored} punches · ${result.doorEventsStored} access events · ${result.quarantined} quarantined` : result.message, result.succeeded ? 'success' : 'error'); setConfirming(false); void status.refetch(); onChanged(); },
+    mutationFn: async (reason: string) => (await api.post(`/devices/${device.id}/sync`, { confirm: true, reason })).data as { succeeded: boolean; message: string; punchesStored: number; doorEventsStored: number; quarantined: number; attendanceDuplicates?: number; pendingQuarantine?: number; recoveredQuarantine?: number },
+    onSuccess: (result) => { toast(result.succeeded ? `${result.punchesStored} punches · ${result.doorEventsStored} access events · ${result.quarantined} newly quarantined · ${result.pendingQuarantine ?? 0} still quarantined · ${result.attendanceDuplicates ?? 0} duplicates` : result.message, result.succeeded ? 'success' : 'error'); setConfirming(false); void status.refetch(); onChanged(); },
     onError: (error) => { toast(getErrorMessage(error), 'error'); setConfirming(false); }
   });
   return (
@@ -359,6 +370,14 @@ function SyncPanel({ device, onChanged }: { device: DeviceRow; onChanged: () => 
 function EmployeeSyncPanel({ device }: { device: DeviceRow }) {
   const toast = useToast();
   const [employeeId, setEmployeeId] = useState('');
+  const [machineUserId, setMachineUserId] = useState('');
+  const [employeeCode, setEmployeeCode] = useState('');
+  const [previousMachineUserId, setPreviousMachineUserId] = useState('');
+  const mapping = useMutation({
+    mutationFn: async () => api.put(`/devices/${device.id}/employees/attendance-mapping`, { machineUserId, employeeCode, expectedPreviousMachineUserId: previousMachineUserId || null }),
+    onSuccess: () => { toast('Local attendance mapping saved. Reprocess quarantine or synchronize to import matched punches.'); void statuses.refetch(); },
+    onError: (error) => toast(getErrorMessage(error), 'error')
+  });
   const [confirming, setConfirming] = useState(false);
   const employees = useQuery({ queryKey: ['device-employees'], queryFn: async () => (await api.get<Page<{ id: string; empCode: string; fullName: string }>>('/employees', { params: { page: 1, pageSize: 100, status: 'active' } })).data });
   const statuses = useQuery({ queryKey: ['device-employee-sync', device.id], queryFn: async () => (await api.get<EmployeeSyncStatus[]>(`/devices/${device.id}/employees/sync-status`)).data });
@@ -373,12 +392,22 @@ function EmployeeSyncPanel({ device }: { device: DeviceRow }) {
         Employee records (and card references) are pushed to the device. Biometric templates are never stored here; enrol on the device itself.
         {device.brand === 'zkteco' && ' ZKTeco employee synchronization is not implemented; attendance is mapped from device user IDs.'}
       </div>
-      <FormGrid>
+      {device.brand === 'zkteco' ? <div className="space-y-3">
+        <p className="text-sm font-medium">Local attendance identity mapping</p>
+        <p className="text-xs text-slate-500">Enter exact IDs, including leading zeros. This maps existing punches locally without modifying the device.</p>
+        <FormGrid>
+          <Input label="Machine user ID" value={machineUserId} onChange={(event) => setMachineUserId(event.target.value)} maxLength={24} />
+          <Input label="Employee code" value={employeeCode} onChange={(event) => setEmployeeCode(event.target.value)} maxLength={100} />
+          <Input label="Previous machine user ID (correction only)" value={previousMachineUserId} onChange={(event) => setPreviousMachineUserId(event.target.value)} maxLength={24} />
+        </FormGrid>
+        <p className="text-xs text-slate-500">Correct an unused mapping only after confirming the new ID in quarantine. Existing imported attendance is never reassigned.</p>
+        <Button variant="secondary" disabled={!machineUserId.trim() || !employeeCode.trim() || mapping.isPending} onClick={() => mapping.mutate()}>Save local mapping</Button>
+      </div> : <FormGrid>
         <Select label="Employee (optional)" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
           <option value="">All active employees</option>{(employees.data?.items ?? []).map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName} · {employee.empCode}</option>)}
         </Select>
-        <div className="flex items-end"><Button variant="secondary" onClick={() => setConfirming(true)} disabled={device.brand === 'zkteco'}><Users size={15} />Synchronize employees</Button></div>
-      </FormGrid>
+        <div className="flex items-end"><Button variant="secondary" onClick={() => setConfirming(true)} disabled={['zkteco','dahua','anviz-local','suprema-biostar2'].includes(device.brand)}><Users size={15} />Synchronize employees</Button></div>
+      </FormGrid>}
       {(statuses.data ?? []).length === 0 ? <EmptyState title="No employee sync history" description="Run a synchronization to create per-employee status." />
         : <ul className="divide-y divide-line rounded-xl border border-line">
           {statuses.data!.map((status) => <li key={status.id} className="flex items-center justify-between gap-3 px-4 py-2.5">

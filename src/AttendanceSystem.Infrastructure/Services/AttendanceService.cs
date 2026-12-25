@@ -106,9 +106,10 @@ public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor
                 .ToDictionaryAsync(x => x.Id, x => x.Name, cancellationToken);
     }
 
-    public async Task<PagedResult<AttendanceLogDto>> GetLogsAsync(DateOnly? date, Guid? departmentId, string? status, Guid? employeeId, Guid? deviceId, int page, int pageSize, CancellationToken cancellationToken)
+    public async Task<PagedResult<AttendanceLogDto>> GetLogsAsync(DateOnly? date, Guid? departmentId, string? status, Guid? employeeId, Guid? deviceId, int page, int pageSize, CancellationToken cancellationToken, Guid? logId = null)
     {
         var query = db.AttendanceLogs.AsNoTracking().AsQueryable();
+        if (logId.HasValue) query = query.Where(x => x.Id == logId.Value);
         if (date.HasValue) { var (from, to) = TimeZoneResolver.LocalDayWindow(await timeZone.GetAsync(cancellationToken), date.Value); query = query.Where(x => x.PunchTime >= from && x.PunchTime < to); }
         if (employeeId.HasValue) query = query.Where(x => x.EmployeeId == employeeId);
         if (deviceId.HasValue) query = query.Where(x => x.DeviceId == deviceId);
@@ -142,6 +143,9 @@ public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor
                 .Select(s => new { s.EmployeeId, s.Status })
                 .ToDictionaryAsync(s => s.EmployeeId, s => s.Status, cancellationToken);
         }
+        var logIds = items.Select(x => x.Id).ToArray();
+        var snapshots = await db.AttendanceSnapshots.AsNoTracking().Where(x => logIds.Contains(x.AttendanceLogId) && x.StorageKey != "" && x.SourceUrl == null)
+            .ToDictionaryAsync(x => x.AttendanceLogId, x => x.Id, cancellationToken);
         var enriched = items.Select(log =>
         {
             employees.TryGetValue(log.EmployeeId ?? Guid.Empty, out var employee);
@@ -149,6 +153,7 @@ public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor
             statuses.TryGetValue(log.EmployeeId ?? Guid.Empty, out var attendanceStatus);
             return log with
             {
+                SnapshotUrl = snapshots.TryGetValue(log.Id, out var snapshotId) ? $"/api/v1/image-privacy/snapshots/{snapshotId}" : null,
                 DepartmentName = employee?.DepartmentName,
                 DeviceName = deviceName,
                 EmployeePhotoUrl = employee?.PhotoStorageKey is { Length: > 0 } key ? $"/api/v1/employees/{employee.Id}/photo/{key}" : null,

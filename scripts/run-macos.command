@@ -34,14 +34,22 @@ shutdown() {
 
 # 1. .NET 8 SDK detection. An installed SDK is preferred; /tmp is only a development fallback.
 DOTNET_BIN=""
+SDK_VERSION=""
 for candidate in \
   "${DOTNET_ROOT:+$DOTNET_ROOT/dotnet}" \
+  /opt/homebrew/opt/dotnet@8/libexec/dotnet \
+  /usr/local/opt/dotnet@8/libexec/dotnet \
   "$(command -v dotnet 2>/dev/null || true)" \
   /usr/local/share/dotnet/dotnet \
   /opt/homebrew/opt/dotnet/libexec/dotnet \
   "$HOME/.dotnet/dotnet" \
   /tmp/dotnet-sdk/dotnet; do
-  if [ -n "$candidate" ] && [ -x "$candidate" ]; then DOTNET_BIN="$candidate"; break; fi
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+    version="$("$candidate" --version 2>/dev/null || true)"
+    case "$version" in
+      8.*) DOTNET_BIN="$candidate"; SDK_VERSION="$version"; break ;;
+    esac
+  fi
 done
 [ -n "$DOTNET_BIN" ] || fail "The .NET 8 SDK was not found. Install it with 'brew install dotnet@8' (or set DOTNET_ROOT) and retry."
 export DOTNET_ROOT="$(dirname "$DOTNET_BIN")"
@@ -49,7 +57,6 @@ export PATH="$DOTNET_ROOT:$PATH"
 export DOTNET_CLI_HOME="${DOTNET_CLI_HOME:-$ROOT/.config/dotnet-home}"
 export DOTNET_NOLOGO=true DOTNET_CLI_TELEMETRY_OPTOUT=1
 mkdir -p "$DOTNET_CLI_HOME"
-SDK_VERSION="$("$DOTNET_BIN" --version 2>/dev/null || true)"
 case "$SDK_VERSION" in
   8.*) ;;
   *) fail "The .NET 8 SDK is required; found '${SDK_VERSION:-none}'." ;;
@@ -80,6 +87,7 @@ set -a; . "$CONFIG"; set +a
 [ -n "${Jwt__Key:-}" ] || fail "Jwt__Key is missing from $CONFIG."
 [ "${#Jwt__Key}" -ge 32 ] || fail "Jwt__Key must be at least 32 characters."
 PORT="${ATTENDANCE_PORT:-5000}"
+export AttendanceSnapshotStorage__Path="${AttendanceSnapshotStorage__Path:-$ROOT/src/AttendanceSystem.Api/attendance_snapshots}"
 export ASPNETCORE_ENVIRONMENT="${ASPNETCORE_ENVIRONMENT:-Development}"
 
 # 3. PostgreSQL readiness and database provisioning (libpq arguments derived from the Npgsql string).

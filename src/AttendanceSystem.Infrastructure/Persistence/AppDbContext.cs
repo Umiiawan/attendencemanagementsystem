@@ -5,6 +5,7 @@ namespace AttendanceSystem.Infrastructure.Persistence;
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options), IAppDbContext
 {
     public DbSet<AppUser> Users => Set<AppUser>();
+    public DbSet<AppDeviceSyncRun> DeviceSyncRuns => Set<AppDeviceSyncRun>();
     public DbSet<AppDevice> Devices => Set<AppDevice>();
     public DbSet<AppDoor> Doors => Set<AppDoor>();
     public DbSet<AppAuditLog> AuditLogs => Set<AppAuditLog>();
@@ -85,6 +86,26 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         device.Property(x => x.NextAttemptAt).HasColumnName("next_attempt_at").HasColumnType("timestamp with time zone");
         device.Property(x => x.LastError).HasColumnName("last_error").HasMaxLength(1000);
         device.Property(x => x.LastErrorCode).HasColumnName("last_error_code").HasMaxLength(40);
+
+        device.Property(x => x.ScheduledSyncEnabled).HasColumnName("scheduled_sync_enabled").HasDefaultValue(true);
+        device.Property(x => x.LastAttendanceSyncAt).HasColumnName("last_attendance_sync_at");
+        device.Property(x => x.ConnectionLatencyMs).HasColumnName("connection_latency_ms");
+        device.Property(x => x.FirmwareVersion).HasColumnName("firmware_version").HasMaxLength(100);
+        var run = modelBuilder.Entity<AppDeviceSyncRun>();
+        run.ToTable("device_sync_runs");
+        run.HasKey(x => x.Id);
+        run.Property(x => x.Id).HasColumnName("id");
+        run.Property(x => x.DeviceId).HasColumnName("device_id");
+        run.Property(x => x.StartedAt).HasColumnName("started_at");
+        run.Property(x => x.CancelRequestedAt).HasColumnName("cancel_requested_at");
+        run.Property(x => x.CompletedAt).HasColumnName("completed_at");
+        run.Property(x => x.Stage).HasColumnName("stage").HasMaxLength(30);
+        run.Property(x => x.Code).HasColumnName("code").HasMaxLength(40);
+        run.Property(x => x.AttendanceStored).HasColumnName("attendance_stored");
+        run.Property(x => x.AccessStored).HasColumnName("access_stored");
+        run.HasIndex(x => new { x.DeviceId, x.StartedAt });
+        run.HasIndex(x => x.StartedAt);
+        run.HasOne<AppDevice>().WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
 
         var door = modelBuilder.Entity<AppDoor>();
         door.ToTable("doors");
@@ -372,6 +393,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         notification.Property(x => x.CreatedAt).HasColumnName("created_at").HasColumnType("timestamp with time zone");
         notification.Property(x => x.EventId).HasColumnName("event_id");
         notification.Property(x => x.ResolvedAt).HasColumnName("resolved_at").HasColumnType("timestamp with time zone");
+        notification.Property(x => x.AcknowledgedAt).HasColumnName("acknowledged_at");
+        notification.Property(x => x.AcknowledgedBy).HasColumnName("acknowledged_by");
         notification.Property(x => x.DedupKey).HasColumnName("dedup_key").HasMaxLength(200);
         notification.HasIndex(x => x.CreatedAt).HasDatabaseName("idx_device_notifications_created");
         notification.HasIndex(x => new { x.DeviceId, x.Category, x.CreatedAt }).HasDatabaseName("idx_device_notifications_device_category");
@@ -418,6 +441,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         snapshot.Property(x => x.AttendanceLogId).HasColumnName("attendance_log_id");
         snapshot.Property(x => x.EmployeeId).HasColumnName("employee_id");
         snapshot.Property(x => x.DeviceId).HasColumnName("device_id");
+        snapshot.Property(x => x.SourceUrl).HasColumnName("source_url").HasMaxLength(2048);
+        snapshot.Property(x => x.Attempts).HasColumnName("attempts");
+        snapshot.Property(x => x.NextAttemptAt).HasColumnName("next_attempt_at").HasColumnType("timestamp with time zone");
         snapshot.Property(x => x.StorageKey).HasColumnName("storage_key").HasMaxLength(300).IsRequired();
         snapshot.Property(x => x.ContentType).HasColumnName("content_type").HasMaxLength(100).IsRequired();
         snapshot.Property(x => x.CapturedAt).HasColumnName("captured_at").HasColumnType("timestamp with time zone");

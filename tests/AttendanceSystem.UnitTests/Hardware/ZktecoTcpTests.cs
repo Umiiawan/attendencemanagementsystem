@@ -16,6 +16,90 @@ public sealed class ZktecoTcpTests
     private static readonly byte[] Session = [0x34, 0x12];
 
     [Fact]
+    public async Task GetInfo_RejectsCorruptChecksum()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            var request = await ReadRequestAsync(stream);
+            var response = Response(2000, request, []);
+            response[10] ^= 0x01;
+            await stream.WriteAsync(response);
+        });
+        var result = await new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance).GetInfoAsync(Connection(port), default);
+        result.Succeeded.Should().BeFalse();
+        result.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+        await server;
+    }
+
+    [Fact]
+    public async Task GetInfo_RejectsUnrelatedReplyIdentifier()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            var request = await ReadRequestAsync(stream);
+            await stream.WriteAsync(Response(2000, request with { ReplyId = 19 }, []));
+        });
+        var result = await new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance).GetInfoAsync(Connection(port), default);
+        result.Succeeded.Should().BeFalse();
+        result.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+        await server;
+    }
+
+    [Fact]
+    public async Task GetInfo_RejectsTruncatedFramedResponse()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            var request = await ReadRequestAsync(stream);
+            var response = Response(2000, request, []);
+            BinaryPrimitives.WriteUInt32LittleEndian(response.AsSpan(4), 32);
+            await stream.WriteAsync(response);
+        });
+        var result = await new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance).GetInfoAsync(Connection(port), default);
+        result.Succeeded.Should().BeFalse();
+        result.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+        await server;
+    }
+
+    [Fact]
+    public async Task GetInfo_RejectsOversizedFramedResponse()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            await using var stream = client.GetStream();
+            await ReadRequestAsync(stream);
+            var top = new byte[8];
+            BinaryPrimitives.WriteUInt16LittleEndian(top, 20560);
+            BinaryPrimitives.WriteUInt16LittleEndian(top.AsSpan(2), 32130);
+            BinaryPrimitives.WriteUInt32LittleEndian(top.AsSpan(4), 16_777_217);
+            await stream.WriteAsync(top);
+        });
+        var result = await new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance).GetInfoAsync(Connection(port), default);
+        result.Succeeded.Should().BeFalse();
+        result.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+        await server;
+    }
+
+    [Fact]
     public async Task GetInfo_ReadsDeviceNameSerialPlatformAndFirmware()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -27,7 +111,7 @@ public sealed class ZktecoTcpTests
         var result = await driver.GetInfoAsync(Connection(port), default);
 
         result.Succeeded.Should().BeTrue(result.Message);
-        result.Info!.Manufacturer.Should().Be("ZKTeco");
+        result.Info!.Manufacturer.Should().BeNull(); // Protocol is not physical OEM identity.
         result.Info.Model.Should().Be("ZEM560_TFT");
         result.Info.SerialNumber.Should().Be("SN-TEST-1");
         result.Info.FirmwareVersion.Should().Be("Ver 6.60");
@@ -99,8 +183,8 @@ public sealed class ZktecoTcpTests
         result.Punches.Should().ContainSingle();
         var punch = result.Punches[0];
         punch.EmployeeCode.Should().Be("42");
-        punch.Direction.Should().Be("in");
-        punch.VerificationType.Should().Be("fingerprint");
+        punch.Direction.Should().Be("out");
+        punch.VerificationType.Should().Be("password");
         punch.PunchTime.ToUniversalTime().Should().Be(new DateTimeOffset(2026, 12, 9, 5, 0, 0, TimeSpan.Zero));
         await server;
     }
@@ -131,7 +215,7 @@ public sealed class ZktecoTcpTests
         result.Punches.Should().ContainSingle();
         result.Punches[0].EmployeeCode.Should().Be("EMP-77");
         result.Punches[0].Direction.Should().Be("out");
-        result.Punches[0].VerificationType.Should().Be("card");
+        result.Punches[0].VerificationType.Should().Be("fingerprint");
         await server;
     }
 
@@ -156,12 +240,12 @@ public sealed class ZktecoTcpTests
         result.Succeeded.Should().BeTrue(result.Message);
         result.Punches.Should().HaveCount(2);
         result.Punches.Select(x => x.EmployeeCode).Should().BeEquivalentTo("EMP-77", "EMP-88");
-        result.Punches.Should().Contain(x => x.EmployeeCode == "EMP-88" && x.Direction == "in" && x.VerificationType == "fingerprint");
+        result.Punches.Should().Contain(x => x.EmployeeCode == "EMP-88" && x.Direction == "out" && x.VerificationType == "password");
         await server;
     }
 
     [Fact]
-    public async Task PullPunches_SkipsInvalidTimestampsAndInvalidEmployeeCodes()
+    public async Task PullPunches_RejectsInvalidTimestampsAndInvalidEmployeeCodes()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -177,9 +261,9 @@ public sealed class ZktecoTcpTests
         var result = await driver.PullPunchesAsync(Connection(port),
             new DateTimeOffset(2026, 12, 9, 0, 0, 0, TimeSpan.Zero), default);
 
-        result.Succeeded.Should().BeTrue(result.Message);
-        result.Punches.Should().ContainSingle();
-        result.Punches[0].EmployeeCode.Should().Be("EMP-99");
+        result.Succeeded.Should().BeFalse();
+        result.Code.Should().Be(DeviceErrorCode.InvalidResponse);
+        result.Punches.Should().BeEmpty();
         await server;
     }
 
@@ -282,10 +366,10 @@ public sealed class ZktecoTcpTests
         await server;
     }
 
-    private static DeviceConnection Connection(int port, string? communicationKey = null, string? timeZone = null, int timeout = 3)
+    internal static DeviceConnection Connection(int port, string? communicationKey = null, string? timeZone = "UTC", int timeout = 3)
         => new("127.0.0.1", port, "tcp", null, null, timeout, timeZone, communicationKey);
 
-    private static byte[] Record16(uint userId, DateTime time, byte status, byte punch)
+    internal static byte[] Record16(uint userId, DateTime time, byte status, byte punch)
     {
         var record = new byte[16];
         BinaryPrimitives.WriteUInt32LittleEndian(record, userId);
@@ -295,7 +379,7 @@ public sealed class ZktecoTcpTests
         return record;
     }
 
-    private static byte[] Record40(string employeeCode, DateTime time, byte status, byte punch, uint uid = 9)
+    internal static byte[] Record40(string employeeCode, DateTime time, byte status, byte punch, uint uid = 9)
     {
         var record = new byte[40];
         BinaryPrimitives.WriteUInt16LittleEndian(record, (ushort)uid);
@@ -306,7 +390,7 @@ public sealed class ZktecoTcpTests
         return record;
     }
 
-    private static byte[] BuildBuffer(IReadOnlyList<byte[]> records)
+    internal static byte[] BuildBuffer(IReadOnlyList<byte[]> records)
     {
         var total = records.Sum(x => x.Length);
         var buffer = new byte[4 + total];
@@ -437,6 +521,7 @@ public sealed class ZktecoTcpTests
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), 0x1234);
         BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(6), request.ReplyId);
         data.CopyTo(body, 8);
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(2), ZktecoSession.Checksum(body));
         var packet = new byte[8 + body.Length];
         BinaryPrimitives.WriteUInt16LittleEndian(packet, 20560);
         BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(2), 32130);

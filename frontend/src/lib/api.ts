@@ -18,6 +18,6 @@ api.interceptors.response.use((response) => response, (error: unknown) => {
   return Promise.reject(error);
 });
 export function getErrorMessage(error: unknown): string {
-  if (axios.isAxiosError<{ detail?: string; title?: string }>(error)) return error.response?.data?.detail ?? error.response?.data?.title ?? error.message;
+  if (axios.isAxiosError<{ detail?: string; title?: string; error?: string }>(error)) return error.response?.data?.detail ?? error.response?.data?.title ?? (typeof error.response?.data?.error === 'string' ? error.response.data.error : error.message);
   return error instanceof Error ? error.message : 'An unexpected error occurred.';
 }

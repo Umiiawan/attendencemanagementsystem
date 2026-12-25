@@ -12,6 +12,8 @@ public sealed class AppDeviceNotification
     public DateTimeOffset CreatedAt { get; set; }
     public Guid? EventId { get; set; }
     public DateTimeOffset? ResolvedAt { get; set; }
+    public DateTimeOffset? AcknowledgedAt { get; set; }
+    public Guid? AcknowledgedBy { get; set; }
     public string? DedupKey { get; set; }
 }
 
@@ -53,6 +55,9 @@ public sealed class AppAttendanceSnapshot
     public Guid? EmployeeId { get; set; }
     public Guid? DeviceId { get; set; }
     public string StorageKey { get; set; } = string.Empty;
+    public string? SourceUrl { get; set; }
+    public int Attempts { get; set; }
+    public DateTimeOffset? NextAttemptAt { get; set; }
     public string ContentType { get; set; } = string.Empty;
     public DateTimeOffset CapturedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; }

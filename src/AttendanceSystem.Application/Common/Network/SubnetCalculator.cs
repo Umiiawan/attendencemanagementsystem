@@ -49,12 +49,8 @@ public static class SubnetCalculator
             var mask = (byte)(0xFF << (8 - remainingBits) & 0xFF);
             broadcast[fullOctets] = (byte)((bytes[fullOctets] & mask) | (0xFF & ~mask));
         }
-        else
-        {
-            // Remaining octets are all hosts
-            for (int i = fullOctets; i < 4; i++)
-                broadcast[i] = 0xFF;
-        }
+        for (int i = fullOctets + (prefixLength % 8 > 0 ? 1 : 0); i < 4; i++)
+            broadcast[i] = 0xFF;
         
         return new IPAddress(broadcast);
     }
@@ -70,8 +66,7 @@ public static class SubnetCalculator
         
         // They're on the same subnet if both addresses fall within the other's subnet
         // For a definitive answer with different prefixes, check both directions
-        return Contains(networkA, prefixA, b) && Contains(networkB, prefixB, a)
-            || Contains(networkA, prefixA, b) && Contains(networkB, prefixB, a);
+        return Contains(networkA, prefixA, b) && Contains(networkB, prefixB, a);
     }
 
     /// <summary>
@@ -79,7 +74,7 @@ public static class SubnetCalculator
     /// </summary>
     public static bool Contains(IPAddress network, int prefixLength, IPAddress address)
     {
-        if (network.AddressFamily != address.AddressFamily)
+        if (network.AddressFamily != AddressFamily.InterNetwork || address.AddressFamily != AddressFamily.InterNetwork || prefixLength is < 0 or > 32)
             return false;
         
         var netBytes = network.GetAddressBytes();
@@ -155,40 +150,11 @@ public static class SubnetCalculator
 
     private static IPAddress? TryHostInSubnet(IPAddress network, int prefixLength, int hostOffset)
     {
+        if (prefixLength is < 1 or > 30 || hostOffset <= 0 || hostOffset >= (1L << (32 - prefixLength)) - 1) return null;
         var bytes = network.GetAddressBytes();
-        // Host part is the last (32 - prefixLength) bits
-        var hostBits = 32 - prefixLength;
-        if (hostOffset >= (1 << hostBits))
-            return null; // Exceeds host range
-        
-        var candidate = new byte[4];
-        Array.Copy(bytes, 0, candidate, 0, prefixLength / 8);
-        
-        if (prefixLength % 8 > 0)
-        {
-            var networkByte = bytes[prefixLength / 8];
-            var hostByte = (byte)(hostOffset & 0xFF);
-            // Merge: keep network bits, add host bits
-            candidate[prefixLength / 8] = (byte)(networkByte | hostByte);
-            
-            // For multi-octet host parts, set remaining octets
-            for (int i = prefixLength / 8 + 1; i < 4; i++)
-            {
-                var shift = i * 8 - prefixLength;
-                candidate[i] = (byte)((hostOffset >> Math.Max(0, shift - 8)) & 0xFF);
-            }
-        }
-        else
-        {
-            // Host is entirely in remaining octets
-            for (int i = prefixLength / 8; i < 4; i++)
-            {
-                var shift = i * 8 - prefixLength;
-                candidate[i] = (byte)((hostOffset >> Math.Max(0, shift - 8)) & 0xFF);
-            }
-        }
-        
-        return new IPAddress(candidate);
+        var networkValue = ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | bytes[3];
+        var value = networkValue | (uint)hostOffset;
+        return new IPAddress(new[] { (byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value });
     }
 
     private static byte[] PrefixToMask(int prefixLength)

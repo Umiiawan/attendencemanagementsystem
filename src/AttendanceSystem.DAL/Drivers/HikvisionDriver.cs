@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
@@ -19,14 +20,13 @@ namespace AttendanceSystem.DAL.Drivers;
 public sealed class HikvisionDriver : IDeviceDriver, IDisposable
 {
     private readonly ILogger<HikvisionDriver> _logger;
-    private readonly HttpMessageHandler? _handler;
-    private HttpClient? _client;
+    private readonly BoundedDeviceHttpClient _transport;
     private bool _disposed;
 
     public HikvisionDriver(ILogger<HikvisionDriver> logger, HttpMessageHandler? handler = null)
     {
         _logger = logger;
-        _handler = handler;
+        _transport = new(logger, handler);
     }
 
     public string Brand => "hikvision";
@@ -60,6 +60,9 @@ public sealed class HikvisionDriver : IDeviceDriver, IDisposable
         try
         {
             var document = ParseXml(body);
+            if (document.Root?.Name.LocalName != "DeviceInfo" ||
+                !document.Root.Name.NamespaceName.Contains("hikvision.com", StringComparison.OrdinalIgnoreCase))
+                return new DeviceInfoResult(false, "Response was not Hikvision ISAPI device information.", DeviceErrorCode.InvalidResponse, null);
             var info = new DeviceInfoDto(
                 Text(document, "manufacturer") ?? "Hikvision",
                 Text(document, "model"),
@@ -95,11 +98,15 @@ public sealed class HikvisionDriver : IDeviceDriver, IDisposable
             if (!TryReadEventTime(item, connection, out var time)) continue;
 
             var verify = FindString(item, "currentVerifyMode") ?? FindString(item, "currentVerifyType") ?? "unknown";
-            var attendance = FindString(item, "attendanceStatus") ?? "unknown";
+            var attendance = FindString(item, "attendanceStatus");
+            if (attendance is null ||
+                (!attendance.Contains("checkIn", StringComparison.OrdinalIgnoreCase) &&
+                 !attendance.Contains("checkOut", StringComparison.OrdinalIgnoreCase))) continue;
             var direction = attendance.Contains("checkIn", StringComparison.OrdinalIgnoreCase) ? "in"
                 : attendance.Contains("checkOut", StringComparison.OrdinalIgnoreCase) ? "out" : "unknown";
             punches.Add(new DevicePunch(code!, time, NormalizeVerification(verify), direction, null,
-                item.GetRawText(), FindString(item, "serialNo") ?? FindString(item, "eventId")));
+                SafeEventPayload(item), FindString(item, "serialNo") ?? FindString(item, "eventId"))
+            { EventPictureUrl = item.TryGetProperty("pictureURL", out var picture) && picture.ValueKind == JsonValueKind.String ? picture.GetString() : null });
         }
 
         return new DevicePunchPullResult(true, $"Hikvision returned {punches.Count} attendance events.", punches);
@@ -121,11 +128,15 @@ public sealed class HikvisionDriver : IDeviceDriver, IDisposable
             var (result, reason) = classification.Value;
             var door = FindInt(item, "doorNo");
             events.Add(new DeviceAccessEvent(code ?? string.Empty, time, result, reason, door,
-                FindString(item, "serialNo") ?? FindString(item, "eventId"), item.GetRawText()));
+                FindString(item, "serialNo") ?? FindString(item, "eventId"), SafeEventPayload(item)));
         }
 
         return new DeviceEventPullResult(true, $"Hikvision returned {events.Count} access events.", events, DeviceErrorCode.None, true);
     }
+
+    private static string SafeEventPayload(JsonElement item) =>
+        JsonSerializer.Serialize(item.EnumerateObject().Where(x => !x.Name.Equals("pictureURL", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(x => x.Name, x => x.Value));
 
     private async Task<(bool Succeeded, string Message, DeviceErrorCode Code, List<JsonElement> Events)> SearchEventsAsync(
         DeviceConnection connection, DateTimeOffset since, CancellationToken cancellationToken)
@@ -169,6 +180,11 @@ public sealed class HikvisionDriver : IDeviceDriver, IDisposable
             try
             {
                 using var document = JsonDocument.Parse(body);
+                if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                    !document.RootElement.TryGetProperty("AcsEvent", out var acsEvent) ||
+                    acsEvent.ValueKind != JsonValueKind.Object ||
+                    (!acsEvent.TryGetProperty("totalMatches", out _) && !acsEvent.TryGetProperty("numOfMatches", out _)))
+                    return (false, "Hikvision event response has an unexpected structure.", DeviceErrorCode.InvalidResponse, events);
                 if (position == 0)
                     total = FindInt(document.RootElement, "totalMatches") ?? FindInt(document.RootElement, "numOfMatches") ?? 0;
                 CollectEventRecords(document.RootElement, events);
@@ -182,6 +198,8 @@ public sealed class HikvisionDriver : IDeviceDriver, IDisposable
             if (total == 0 || body.Contains("\"numOfMatches\":0", StringComparison.Ordinal)) break;
         }
 
+        if (position < total)
+            return (false, "Hikvision event search ended before the advertised total; checkpoint retained.", DeviceErrorCode.InvalidResponse, events);
         return (true, string.Empty, DeviceErrorCode.None, events);
     }
 
@@ -329,88 +347,17 @@ public sealed class HikvisionDriver : IDeviceDriver, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _client?.Dispose();
-        _handler?.Dispose();
+        _transport.Dispose();
     }
 
-    private HttpClient Client(DeviceConnection connection)
-    {
-        if (_client is not null) return _client;
-        var handler = _handler ?? new HttpClientHandler();
-        if (handler is HttpClientHandler httpHandler)
-        {
-            httpHandler.AllowAutoRedirect = false; // keep TLS validation enabled; never bypass certificates
-            if (!string.IsNullOrEmpty(connection.Username))
-            {
-                var scheme = Scheme(connection);
-                var baseUri = new UriBuilder(scheme, connection.IpAddress, connection.Port, "/").Uri;
-                var credentials = new CredentialCache();
-                var networkCredential = new NetworkCredential(connection.Username, connection.Password ?? string.Empty);
-                credentials.Add(baseUri, "Digest", networkCredential);
-                credentials.Add(baseUri, "Basic", networkCredential);
-                httpHandler.Credentials = credentials;
-                httpHandler.PreAuthenticate = false; // digest needs the challenge round-trip
-            }
-        }
-        _client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        return _client;
-    }
-
-    private async Task<(HttpStatusCode Status, string Body, (DeviceErrorCode Code, string Message)? Error)> SendAsync(
+    private Task<(HttpStatusCode Status, string Body, (DeviceErrorCode Code, string Message)? Error)> SendAsync(
         DeviceConnection connection, HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        var timeoutSeconds = Math.Clamp(connection.TimeoutSeconds <= 0 ? 5 : connection.TimeoutSeconds, 1, 120);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-        try
-        {
-            using var response = await Client(connection).SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
-            var body = await response.Content.ReadAsStringAsync(timeout.Token);
-            return (response.StatusCode, body, null);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            _logger.LogWarning("Hikvision request to {Host}:{Port} timed out after {Timeout}s", connection.IpAddress, connection.Port, timeoutSeconds);
-            return (HttpStatusCode.RequestTimeout, string.Empty, (DeviceErrorCode.Timeout, $"Hikvision device timed out after {timeoutSeconds} seconds."));
-        }
-        catch (HttpRequestException exception)
-        {
-            _logger.LogWarning("Hikvision request to {Host}:{Port} failed: {Reason}", connection.IpAddress, connection.Port, exception.HttpRequestError);
-            return (HttpStatusCode.ServiceUnavailable, string.Empty, (DeviceErrorCode.NetworkUnreachable, "Hikvision device could not be reached."));
-        }
-    }
+        => _transport.SendAsync(connection, request, cancellationToken);
 
-    private static DeviceErrorCode MapStatus(HttpStatusCode status) => status switch
-    {
-        HttpStatusCode.Unauthorized => DeviceErrorCode.AuthenticationFailed,
-        HttpStatusCode.Forbidden => DeviceErrorCode.Forbidden,
-        HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout => DeviceErrorCode.Timeout,
-        HttpStatusCode.ServiceUnavailable => DeviceErrorCode.NetworkUnreachable,
-        _ => DeviceErrorCode.InvalidResponse
-    };
-
-    private static string Scheme(DeviceConnection connection) => connection.Protocol.Contains("https", StringComparison.OrdinalIgnoreCase) ? Uri.UriSchemeHttps : Uri.UriSchemeHttp;
+    private static DeviceErrorCode MapStatus(HttpStatusCode status) => BoundedDeviceHttpClient.MapStatus(status);
 
     internal static bool TryBuildUri(DeviceConnection connection, string path, out Uri uri, out string error)
-    {
-        uri = default!;
-        error = string.Empty;
-        if (connection.Port is < 1 or > 65535) { error = "Device port is invalid."; return false; }
-        if (string.IsNullOrWhiteSpace(connection.IpAddress)) { error = "Device address is missing."; return false; }
-        var scheme = Scheme(connection);
-        if (IPAddress.TryParse(connection.IpAddress, out var address))
-        {
-            uri = new UriBuilder(scheme, address.ToString(), connection.Port, path).Uri;
-            return true;
-        }
-        if (!Uri.TryCreate($"{scheme}://{connection.IpAddress}:{connection.Port}{path}", UriKind.Absolute, out var built))
-        {
-            error = "Device hostname is invalid.";
-            return false;
-        }
-        uri = built;
-        return true;
-    }
+        => BoundedDeviceHttpClient.TryBuildUri(connection, path, out uri, out error);
 
     private static TimeZoneInfo ResolveDeviceZone(DeviceConnection connection)
     {

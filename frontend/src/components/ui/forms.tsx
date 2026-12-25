@@ -14,7 +14,7 @@ export function Field({ label, children, hint, error, required }: { label: strin
 export function Select({ label, children, hint, error, className = '', ...props }: SelectHTMLAttributes<HTMLSelectElement> & { label: string; hint?: string; error?: string }) {
   return (
     <Field label={label} hint={hint} error={error}>
-      <select {...props} className={`w-full rounded-xl border border-line bg-white px-3 py-2.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100 ${className}`}>
+      <select {...props} aria-invalid={error ? true : undefined} className={`w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100 ${className}`}>
         {children}
       </select>
     </Field>
@@ -24,7 +24,7 @@ export function Select({ label, children, hint, error, className = '', ...props 
 export function Textarea({ label, hint, error, className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string; hint?: string; error?: string }) {
   return (
     <Field label={label} hint={hint} error={error}>
-      <textarea {...props} className={`w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100 ${className}`} />
+      <textarea {...props} aria-invalid={error ? true : undefined} className={`w-full rounded-lg border border-line bg-white px-3.5 py-2.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100 ${className}`} />
     </Field>
   );
 }

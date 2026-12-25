@@ -45,26 +45,15 @@ public static class NetworkDiagnostics
                 "Your Ethernet cable is connected, but your computer does not have a network address yet.",
                 "No IPv4 address assigned to the interface. DHCP may be unavailable.");
 
-        if (interfaceInfo.IPv4Addresses.Count == 1 && SubnetCalculator.IsLinkLocal(interfaceInfo.IPv4Addresses[0]))
+        if (interfaceInfo.IPv4Addresses.All(SubnetCalculator.IsLinkLocal) &&
+            (deviceAddress is null || interfaceInfo.SourceFor(deviceAddress) is null))
             return new NetworkDiagnosticResult(NetworkDiagnosticStatus.LinkLocalOnly,
-                "Your computer received a temporary network address (link-local). The biometric device likely has a proper network address.",
-                $"Interface has link-local address {interfaceInfo.IPv4Addresses[0]}. DHCP unavailable.");
+                "The interface has only link-local IPv4 addresses.");
 
-        if (deviceAddress != null)
-        {
-            var computerPrefix = interfaceInfo.IPv4PrefixLengths.FirstOrDefault();
-            if (!SubnetCalculator.AreOnSameSubnet(interfaceInfo.IPv4Addresses[0], computerPrefix, deviceAddress, devicePrefixLength))
-            {
-                var recommendation = SubnetCalculator.RecommendSecondaryIP(
-                    deviceAddress, devicePrefixLength, interfaceInfo.IPv4Addresses);
-                
-                return new NetworkDiagnosticResult(NetworkDiagnosticStatus.DifferentSubnet,
-                    $"Your computer ({interfaceInfo.IPv4Addresses[0]}) and the device ({deviceAddress}) are on different networks.",
-                    $"Computer prefix: /{computerPrefix}, device prefix: /{devicePrefixLength}. " +
-                    (recommendation != null ? $"Recommended secondary IP: {recommendation}/{devicePrefixLength}." : "No safe recommendation available."));
-            }
-        }
-
+        if (deviceAddress != null && !interfaceInfo.LocalSubnets.Any(pair =>
+                SubnetCalculator.AreOnSameSubnet(pair.Address, pair.Prefix, deviceAddress, devicePrefixLength)))
+            return new NetworkDiagnosticResult(NetworkDiagnosticStatus.DifferentSubnet,
+                "No configured interface address matches the device subnet. Confirm the device mask and routing.");
         return new NetworkDiagnosticResult(NetworkDiagnosticStatus.OK, "Network configuration appears compatible.");
     }
 
@@ -82,19 +71,18 @@ public static class NetworkDiagnostics
                 "No IP address is assigned to this interface.",
                 "Check DHCP or static configuration.");
 
+        if (!interfaceInfo.CanDiscover)
+            return new NetworkDiagnosticResult(NetworkDiagnosticStatus.NoIP, "No usable private IPv4 subnet on this interface.");
+
         if (deviceAddress == null)
             return new NetworkDiagnosticResult(NetworkDiagnosticStatus.OK,
                 "Interface has a valid address. No device address available for subnet check.");
 
-        var computerPrefix = interfaceInfo.IPv4PrefixLengths.Count > 0 ? interfaceInfo.IPv4PrefixLengths[0] : 24;
-        var deviceSubnet = SubnetCalculator.NetworkAddress(deviceAddress, 24);
-        var computerSubnet = SubnetCalculator.NetworkAddress(interfaceInfo.IPv4Addresses[0], computerPrefix);
-
-        if (deviceSubnet.Equals(computerSubnet))
+        if (interfaceInfo.SourceFor(deviceAddress) is not null)
             return new NetworkDiagnosticResult(NetworkDiagnosticStatus.OK, "Computer and device appear to be on the same network.");
 
         return new NetworkDiagnosticResult(NetworkDiagnosticStatus.DifferentSubnet,
-            "Computer and device are on different subnets.",
-            $"Computer: {interfaceInfo.IPv4Addresses[0]}/{computerPrefix}, Device: {deviceAddress}");
+            "The device is outside this interface's configured IPv4 subnets. Check other interfaces or routing before changing addresses.",
+            $"Device: {deviceAddress}");
     }
 }

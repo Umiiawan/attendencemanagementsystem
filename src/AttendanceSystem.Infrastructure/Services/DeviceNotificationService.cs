@@ -7,6 +7,10 @@ namespace AttendanceSystem.Infrastructure.Services;
 
 public sealed class DeviceNotificationService(AppDbContext db) : IDeviceNotificationService
 {
+    public static readonly string[] OperationalFailureCategories = [
+        NotificationCategories.DeviceDisconnected, NotificationCategories.AuthenticationFailure,
+        NotificationCategories.RepeatedConnectionFailure, NotificationCategories.SynchronizationFailure,
+        NotificationCategories.NetworkConfigurationRequired, NotificationCategories.MiddlewareUnavailable];
     private static readonly HashSet<string> Severities = new(StringComparer.OrdinalIgnoreCase) { "info", "warning", "critical" };
 
     public async Task<DeviceNotificationDto?> CreateAsync(DeviceNotificationCreate request, CancellationToken cancellationToken = default)
@@ -20,10 +24,11 @@ public sealed class DeviceNotificationService(AppDbContext db) : IDeviceNotifica
         var window = request.DedupWindow ?? TimeSpan.FromMinutes(10);
         var cutoff = now - window;
 
+        var untilResolved = OperationalFailureCategories.Contains(category);
         var duplicate = request.DedupKey is not null
-            ? await db.DeviceNotifications.AnyAsync(x => x.DedupKey == request.DedupKey && x.ResolvedAt == null && x.CreatedAt >= cutoff, cancellationToken)
+            ? await db.DeviceNotifications.AnyAsync(x => x.DedupKey == request.DedupKey && x.ResolvedAt == null && (untilResolved || x.CreatedAt >= cutoff), cancellationToken)
             : request.DeviceId.HasValue && await db.DeviceNotifications.AnyAsync(x =>
-                x.DeviceId == request.DeviceId && x.Category == category && x.ResolvedAt == null && x.CreatedAt >= cutoff, cancellationToken);
+                x.DeviceId == request.DeviceId && x.Category == category && x.ResolvedAt == null && (untilResolved || x.CreatedAt >= cutoff), cancellationToken);
         if (duplicate) return null;
 
         var notification = new AppDeviceNotification
@@ -83,11 +88,12 @@ public sealed class DeviceNotificationService(AppDbContext db) : IDeviceNotifica
         return true;
     }
 
-    public async Task<int> MarkAllReadAsync(Guid userId, string? severity, Guid? deviceId, CancellationToken cancellationToken = default)
+    public async Task<int> MarkAllReadAsync(Guid userId, string? severity, Guid? deviceId, CancellationToken cancellationToken = default, string? category = null)
     {
         var query = db.DeviceNotifications.AsNoTracking().AsQueryable();
         if (!string.IsNullOrWhiteSpace(severity)) { var value = severity.Trim().ToLowerInvariant(); query = query.Where(x => x.Severity == value); }
         if (deviceId.HasValue) query = query.Where(x => x.DeviceId == deviceId);
+        if (!string.IsNullOrWhiteSpace(category)) query = query.Where(x => x.Category == category);
         var ids = await query.Select(x => x.Id).ToListAsync(cancellationToken);
         if (ids.Count == 0) return 0;
         var already = await db.DeviceNotificationReads.AsNoTracking()
@@ -101,8 +107,21 @@ public sealed class DeviceNotificationService(AppDbContext db) : IDeviceNotifica
         return missing.Length;
     }
 
+    public async Task<bool> AcknowledgeAsync(Guid userId, Guid notificationId, CancellationToken cancellationToken = default)
+    {
+        var row = await db.DeviceNotifications.SingleOrDefaultAsync(x => x.Id == notificationId, cancellationToken);
+        if (row is null) return false;
+        if (row.AcknowledgedAt.HasValue) return true;
+        row.AcknowledgedAt = DateTimeOffset.UtcNow;
+        row.AcknowledgedBy = userId;
+        db.AuditLogs.Add(new AppAuditLog { Id = Guid.NewGuid(), UserId = userId, Action = "device.notification.acknowledge",
+            EntityType = "DeviceNotification", EntityId = notificationId, CreatedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
     private static DeviceNotificationDto ToDto(AppDeviceNotification x, bool isRead, DateTimeOffset? readAt)
-        => new(x.Id, x.DeviceId, x.DeviceName, x.Category, x.Severity, x.Title, x.Message, x.CreatedAt, x.EventId, x.ResolvedAt, isRead, readAt);
+        => new(x.Id, x.DeviceId, x.DeviceName, x.Category, x.Severity, x.Title, x.Message, x.CreatedAt, x.EventId, x.ResolvedAt, isRead, readAt, x.AcknowledgedAt);
 
     private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 }

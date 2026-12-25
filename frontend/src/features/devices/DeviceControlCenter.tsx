@@ -1,592 +1,223 @@
 import { useEffect, useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
-import {
-  Wifi, Cpu, Activity, AlertTriangle,
-  History, CheckCircle, XCircle, Loader2,
-  ChevronRight, Search,
-  Minus, Plus,
-  Shield, X, RotateCcw
-} from 'lucide-react';
+import { DeviceDonut } from '../../pages/DashboardCharts';
+import { fleetDistribution } from '../../pages/dashboardMetrics';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Activity, AlertTriangle, CheckCircle, Cpu, Plus, RotateCcw, Wifi, XCircle } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { api, getErrorMessage } from '../../lib/api';
 import { useAuthStore } from '../../lib/auth';
 import { useSignalRStore } from '../../lib/signalr';
 import { useToast } from '../../components/ui/Toast';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
+import { Drawer } from '../../components/ui/Drawer';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { Kpi } from '../../components/ui/Kpi';
-import { DataTable } from '../../components/ui/DataTable';
+import { DataTable, Pagination } from '../../components/ui/DataTable';
 import { Tabs } from '../../components/ui/Tabs';
-import { EmptyState, Skeleton } from '../../components/ui/primitives';
-import { formatDateTime, formatRelativeTime } from '../../lib/format';
+import { EmptyState, ErrorState, Skeleton } from '../../components/ui/primitives';
+import { formatDateTime } from '../../lib/format';
 import { NotificationFeed } from '../notifications/components/NotificationFeed';
 import { NetworkDiscoveryPage } from '../network-discovery/NetworkDiscoveryPage';
 
 type TabId = 'overview' | 'devices' | 'discovery' | 'network' | 'sync-history' | 'notifications' | 'settings';
-
-interface DashboardMetrics {
-  TotalDevices: number;
-  OnlineDevices: number;
-  OfflineDevices: number;
-  ReconnectingDevices: number;
-  ErrorDevices: number;
-  DisabledDevices: number;
-  RequiringAttention: number;
-  SyncToday: number;
-  FailedSyncsWeek: number;
-  QuarantinedToday: number;
-  LastUpdated: string;
+type Distribution = { Name: string; Count: number };
+interface Dashboard {
+  TotalDevices: number; OnlineDevices: number; OfflineDevices: number; ErrorDevices: number; AuthenticationFailedDevices: number;
+  DisabledDevices: number; ActiveSyncs: number; PendingSyncs: number; PendingRecovery: number; InterruptedSyncs: number; SyncToday: number;
+  FailedSyncsWeek: number; QuarantinedToday: number; LastConnection: string | null; LastAttendanceSync: string | null;
+  VendorDistribution: Distribution[]; ProtocolDistribution: Distribution[];
+  RecentErrors: { Id: string; Name: string; Code: string; Recovery: string }[];
 }
-
-interface DeviceRow {
-  Id: string;
-  Name: string;
-  Brand: string;
-  Model: string | null;
-  SerialNumber: string | null;
-  IpAddress: string;
-  Port: number;
-  Protocol: string;
-  Status: string;
-  IsEnabled: boolean;
-  TimeZone: string | null;
-  SyncIntervalSeconds: number;
-  LastSeenAt: string | null;
-  LastSyncAt: string | null;
-  LastError: string | null;
-  ConsecutiveFailures: number;
-  NextAttemptAt: string | null;
-  Capabilities: string;
-  CredentialsEncrypted: boolean;
+interface Device {
+  Id: string; Name: string; Brand: string; Model: string | null; SerialNumber: string | null; FirmwareVersion: string | null;
+  IpAddress: string; Port: number; Protocol: string; IsEnabled: boolean; Status: string; SyncIntervalSeconds: number;
+  ScheduledSyncEnabled: boolean; LastSeenAt: string | null; LastConnectedAt: string | null; LastSyncAt: string | null;
+  LastAttendanceSyncAt: string | null; ConnectionLatencyMs: number | null; LastError: string | null; LastErrorCode: string | null;
+  ConsecutiveFailures: number; NextAttemptAt: string | null; Capabilities: string; CredentialsEncrypted: boolean;
+  NetworkReachability: string; ProtocolConnectivity: string; Authentication: string; MiddlewareStatus: string;
+  MiddlewareDependent: boolean; CanTest: boolean; CanSync: boolean; Busy: boolean; SyncStage: string | null; ActiveRunId: string | null; CancelRequested: boolean; CheckpointPresent: boolean;
 }
-
-interface DeviceDetail {
-  Device: DeviceRow;
-  DoorEvents: any[];
+interface SyncRun {
+  Id: string; DeviceId: string; DeviceName?: string; Stage: string; Code: string | null; AttendanceStored: number | null; AccessStored: number | null;
+  StartedAt: string | null; CompletedAt: string | null; DurationMs: number | null;
 }
-
-interface SyncLog {
-  Id: string;
-  DeviceId: string;
-  Succeeded: boolean;
-  Code: string;
-  Message: string;
-  RecordsRetrieved: number;
-  RecordsAccepted: number;
-  DuplicatesIgnored: number;
-  Quarantined: number;
-  Failed: number;
-  StartedAt: string;
-  CompletedAt: string;
-  DurationMs: number;
-}
-
-interface ProtocolInfo {
-  Id: string;
-  Name: string;
-  Description: string;
-  Capabilities: string[];
-}
+interface Page<T> { items: T[]; total: number }
+interface Detail { Device: Device; SyncHistory: SyncRun[]; HealthHistory: { Id: string; Action: string; CreatedAt: string; Outcome: string }[] }
+const date = (value: string | null) => value ? formatDateTime(value) : 'Not recorded';
+const stage = (value: string) => value.replace(/-/g, ' ');
+const statusTone = (value: string) => value === 'auth-failed' ? 'error' : value === 'degraded' ? 'warning' : value;
+const pageSize = 25;
+const selectStyle = 'rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink';
+const inputStyle = 'rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink';
+const historyColumns = [
+  { key: 'stage', header: 'Result / stage', render: (r: SyncRun) => <StatusBadge status={r.Stage === 'completed' ? 'online' : r.Stage === 'failed' ? 'error' : 'warning'} label={stage(r.Stage)} /> },
+  { key: 'code', header: 'Outcome', render: (r: SyncRun) => r.Code ?? '—' },
+  { key: 'counts', header: 'New records', render: (r: SyncRun) => `Attendance: ${r.AttendanceStored ?? '—'} · Access: ${r.AccessStored ?? '—'}` },
+  { key: 'start', header: 'Started', render: (r: SyncRun) => date(r.StartedAt) },
+  { key: 'end', header: 'Completed', render: (r: SyncRun) => date(r.CompletedAt) },
+  { key: 'duration', header: 'Duration', render: (r: SyncRun) => r.DurationMs == null ? '—' : `${Math.round(r.DurationMs / 1000)} s` },
+];
+function HealthBadge({ device }: { device: Device }) { return <StatusBadge status={statusTone(device.Status)} label={stage(device.Status)} />; }
 
 export function DeviceControlCenter() {
-  const admin = useAuthStore((s) => s.hasRole('admin'));
-  const toast = useToast();
+  const admin = useAuthStore(s => s.hasRole('admin'));
   const signalR = useSignalRStore();
-  const [activeTab, setActiveTab] = useState<TabId>('overview');
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [tab, setTab] = useState<TabId>('overview');
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [brandFilter, setBrandFilter] = useState('');
-  const [protocolFilter, setProtocolFilter] = useState('');
+  const [brand, setBrand] = useState('');
+  const [status, setStatus] = useState('');
+  const [protocol, setProtocol] = useState('');
   const [page, setPage] = useState(1);
-  const [pageSize] = useState(25);
-  const [selectedDevice, setSelectedDevice] = useState<DeviceRow | null>(null);
-  const [deviceDetail, setDeviceDetail] = useState<DeviceDetail | null>(null);
-  const [showDeviceDrawer, setShowDeviceDrawer] = useState(false);
-
-  // Dashboard metrics
-  const { data: metrics, isLoading: metricsLoading, refetch: refetchMetrics } = useQuery({
-    queryKey: ['device-control-dashboard'],
-    queryFn: async () => (await api.get<DashboardMetrics>('/device-control/dashboard')).data,
-    refetchInterval: 30000,
-  });
-
-  // Devices list
-  const { data: devicesData, isLoading: devicesLoading, refetch: refetchDevices } = useQuery({
-    queryKey: ['device-control-devices', page, search, statusFilter, brandFilter, protocolFilter],
-    queryFn: async () => {
-      const params: Record<string, string> = { page: page.toString(), pageSize: pageSize.toString() };
-      if (search) params.search = search;
-      if (statusFilter) params.status = statusFilter;
-      if (brandFilter) params.brand = brandFilter;
-      if (protocolFilter) params.protocol = protocolFilter;
-      return (await api.get('/device-control/devices', { params })).data as { items: DeviceRow[], total: number };
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyFilter, setHistoryFilter] = useState('');
+  const [legacyHistory, setLegacyHistory] = useState(false);
+  const [view, setView] = useState<'table' | 'cards'>('table');
+  const [selected, setSelected] = useState<string | null>(null);
+  const refresh = () => { void queryClient.invalidateQueries({ queryKey: ['fleet'] }); };
+  const dashboard = useQuery({ queryKey: ['fleet', 'dashboard'], queryFn: async () => (await api.get<Dashboard>('/device-control/dashboard')).data, refetchInterval: 10000 });
+  const devices = useQuery({ queryKey: ['fleet', 'devices', page, search, brand, status, protocol], queryFn: async () => (await api.get<Page<Device>>('/device-control/devices', { params: { page, pageSize, search, brand, status, protocol } })).data, refetchInterval: 5000 });
+  const history = useQuery({ queryKey: ['fleet', 'history', historyPage, historyFilter, legacyHistory], queryFn: async () => (await api.get<Page<SyncRun>>(legacyHistory ? '/device-control/legacy-sync-history' : '/device-control/sync-history', { params: { page: historyPage, pageSize, succeeded: !legacyHistory ? historyFilter || undefined : undefined } })).data, enabled: tab === 'sync-history', refetchInterval: 5000 });
+  const detail = useQuery({ queryKey: ['fleet', 'detail', selected], queryFn: async () => (await api.get<Detail>(`/device-control/devices/${selected}`)).data, enabled: !!selected, refetchInterval: 3000 });
+  const protocols = useQuery({ queryKey: ['fleet', 'protocols'], queryFn: async () => (await api.get<{ Id: string; Name: string; Description: string; Capabilities: string[] }[]>('/device-control/supported-protocols')).data, enabled: tab === 'settings' });
+  const action = useMutation({
+    mutationFn: async ({ id, operation }: { id: string; operation: string }) => {
+      if (operation === 'diagnostics') return (await api.get(`/devices/${id}/diagnostics`)).data as { connected?: boolean; message?: string };
+      return (await api.post(`/device-control/devices/${id}/${operation}`)).data as { Succeeded?: boolean; Connected?: boolean; Message?: string };
     },
-    refetchInterval: 15000,
+    onSuccess: result => {
+      const outcome = result as { Succeeded?: boolean; Connected?: boolean; connected?: boolean; Message?: string; message?: string };
+      const failed = outcome.Succeeded === false || outcome.Connected === false || outcome.connected === false;
+      toast(outcome.Message ?? outcome.message ?? 'Device operation completed', failed ? 'error' : 'success');
+      refresh();
+    }, onError: err => { toast(getErrorMessage(err), 'error'); refresh(); }
   });
-
-  // Sync history
-  const { data: syncHistory, isLoading: syncHistoryLoading, refetch: refetchSyncHistory } = useQuery({
-    queryKey: ['device-control-sync-history', page, protocolFilter],
-    queryFn: async () => {
-      const params: Record<string, string> = { page: page.toString(), pageSize: pageSize.toString() };
-      if (protocolFilter) params.succeeded = protocolFilter === 'success' ? 'true' : 'false';
-      return (await api.get('/device-control/sync-history', { params })).data as { items: SyncLog[], total: number };
-    },
-    refetchInterval: 30000,
+  const cancel = useMutation({
+    mutationFn: async ({ id, runId }: { id: string; runId: string }) => api.post(`/device-control/devices/${id}/sync-runs/${runId}/cancel`),
+    onSuccess: () => { toast('Cancellation requested; previously stored records are retained.'); refresh(); },
+    onError: err => { toast(getErrorMessage(err), 'error'); refresh(); }
   });
-
-  // Supported protocols
-  const { data: protocols } = useQuery({
-    queryKey: ['device-control-protocols'],
-    queryFn: async () => (await api.get<ProtocolInfo[]>('/device-control/supported-protocols')).data,
+  const schedule = useMutation({
+    mutationFn: async ({ id, enabled, intervalSeconds }: { id: string; enabled: boolean; intervalSeconds: number }) => api.put(`/device-control/devices/${id}/schedule`, { enabled, intervalSeconds }),
+    onSuccess: () => { toast('Schedule saved'); refresh(); }, onError: err => toast(getErrorMessage(err), 'error')
   });
-
-  // Mutations
-  const syncNow = useMutation({
-    mutationFn: async (deviceId: string) => (await api.post<{ Succeeded: boolean; Message: string }>(`/device-control/devices/${deviceId}/sync`)).data,
-    onSuccess: () => { toast('Synchronization started'); refetchDevices(); refetchMetrics(); },
-    onError: (err) => toast(getErrorMessage(err), 'error'),
-  });
-
-  const reconnect = useMutation({
-    mutationFn: async (deviceId: string) => (await api.post(`/device-control/devices/${deviceId}/reconnect`)).data,
-    onSuccess: () => { toast('Reconnection attempted'); refetchDevices(); refetchMetrics(); },
-    onError: (err) => toast(getErrorMessage(err), 'error'),
-  });
-
-  const pause = useMutation({
-    mutationFn: async (deviceId: string) => (await api.post(`/device-control/devices/${deviceId}/pause`)).data,
-    onSuccess: () => { toast('Device paused'); refetchDevices(); refetchMetrics(); },
-    onError: (err) => toast(getErrorMessage(err), 'error'),
-  });
-
-  const resume = useMutation({
-    mutationFn: async (deviceId: string) => (await api.post(`/device-control/devices/${deviceId}/resume`)).data,
-    onSuccess: () => { toast('Device resumed'); refetchDevices(); refetchMetrics(); },
-    onError: (err) => toast(getErrorMessage(err), 'error'),
-  });
-
-  // SignalR connection
-  useEffect(() => {
-    void signalR.start();
-    void signalR.subscribeToNotifications();
-  }, [signalR]);
-
-  // Subscribe to selected device
-  useEffect(() => {
-    if (selectedDevice) {
-      signalR.subscribeToDevice(selectedDevice.Id);
-      return () => { signalR.unsubscribeFromDevice(selectedDevice.Id); };
-    }
-  }, [selectedDevice, signalR]);
-
-  // Handle SignalR events
+  useEffect(() => { void signalR.start(); }, [signalR.start]);
   useEffect(() => {
     const connection = signalR.connection;
-    if (!connection) return;
+    if (!connection || !signalR.isConnected) return;
+    void signalR.subscribeToNotifications().catch(() => {});
+    const update = () => { void queryClient.invalidateQueries({ queryKey: ['fleet'] }); };
+    const events = ['DeviceStatusChanged', 'DeviceHealthUpdated', 'DeviceSynchronizationStarted', 'DeviceSynchronizationCompleted', 'DeviceSynchronizationFailed', 'DeviceSynchronizationProgress'];
+    events.forEach(event => connection.on(event, update));
+    update();
+    return () => events.forEach(event => connection.off(event, update));
+  }, [signalR.connection, signalR.isConnected, signalR.subscribeToNotifications, queryClient]);
 
-    const handleSyncCompleted = () => {
-      refetchDevices();
-      refetchMetrics();
-      refetchSyncHistory();
-    };
-
-    const handleHealthUpdate = () => {
-      refetchDevices();
-      refetchMetrics();
-    };
-
-    connection.on('DeviceSynchronizationCompleted', handleSyncCompleted);
-    connection.on('DeviceHealthUpdated', handleHealthUpdate);
-
-    return () => {
-      connection.off('DeviceSynchronizationCompleted', handleSyncCompleted);
-      connection.off('DeviceHealthUpdated', handleHealthUpdate);
-    };
-  }, [signalR.connection, refetchDevices, refetchMetrics, refetchSyncHistory]);
-
-  const handleDeviceClick = async (device: DeviceRow) => {
-    setSelectedDevice(device);
-    const detail = (await api.get<DeviceDetail>(`/device-control/devices/${device.Id}`)).data;
-    setDeviceDetail(detail);
-    setShowDeviceDrawer(true);
-  };
-
-  // Device table columns
-  const deviceColumns = [
-    { key: 'name', header: 'Name', render: (row: DeviceRow) => <strong>{row.Name}</strong> },
-    { key: 'brand', header: 'Brand', render: (row: DeviceRow) => <span className="capitalize">{row.Brand}</span> },
-    { key: 'model', header: 'Model', render: (row: DeviceRow) => row.Model ?? '—' },
-    { key: 'ipAddress', header: 'IP Address', render: (row: DeviceRow) => `${row.IpAddress}:${row.Port}` },
-    { key: 'protocol', header: 'Protocol', render: (row: DeviceRow) => row.Protocol.toUpperCase() },
-    { key: 'status', header: 'Status', render: (row: DeviceRow) => (
-      <StatusBadge status={row.Status === 'online' ? 'online' : row.Status === 'offline' ? 'offline' : row.Status === 'error' ? 'offline' : 'warning'} />
-    ) },
-    { key: 'lastSync', header: 'Last Sync', render: (row: DeviceRow) => row.LastSyncAt ? formatRelativeTime(row.LastSyncAt) : 'Never' },
-    { key: 'actions', header: 'Actions', render: (row: DeviceRow) => (
-      <div className="flex gap-1">
-        <Button variant="ghost" onClick={() => handleDeviceClick(row)} title="Details">
-          <ChevronRight className="h-4 w-4" />
-        </Button>
-        {admin && row.IsEnabled && (
-          <Button variant="ghost" onClick={() => syncNow.mutate(row.Id)} disabled={syncNow.isPending} title="Sync Now">
-            <RotateCcw className="h-4 w-4" />
-          </Button>
-        )}
-        {admin && row.Status !== 'online' && (
-          <Button variant="ghost" onClick={() => reconnect.mutate(row.Id)} disabled={reconnect.isPending} title="Reconnect">
-            <Loader2 className="h-4 w-4" />
-          </Button>
-        )}
-        {admin && (
-          <Button variant="ghost" onClick={() => row.IsEnabled ? pause.mutate(row.Id) : resume.mutate(row.Id)} disabled={pause.isPending || resume.isPending} title={row.IsEnabled ? 'Pause' : 'Resume'}>
-            {row.IsEnabled ? <Activity className="h-4 w-4" /> : <CheckCircle className="h-4 w-4" />}
-          </Button>
-        )}
+  const d = dashboard.data;
+  const tabs: { id: TabId; label: string }[] = [{ id: 'overview', label: 'Overview' }, { id: 'devices', label: 'Devices' },
+    ...(admin ? [{ id: 'discovery' as const, label: 'Discover' }, { id: 'network' as const, label: 'Network' }] : []),
+    { id: 'sync-history', label: 'Sync History' }, { id: 'notifications', label: 'Notifications' }, { id: 'settings', label: 'Settings' }];
+  const busy = (row: Device) => row.Busy || (action.isPending && action.variables?.id === row.Id) || schedule.isPending;
+  const run = (row: Device, operation: string) => action.mutate({ id: row.Id, operation });
+  const actions = (row: Device) => <div className="flex flex-wrap gap-2">
+    <Button variant="secondary" onClick={() => setSelected(row.Id)}>Details</Button>
+    {admin && row.CanSync && row.IsEnabled && <Button variant="secondary" disabled={busy(row)} onClick={() => run(row, 'sync')}>{row.LastError ? 'Retry sync' : 'Sync now'}</Button>}
+  </div>;
+  const deviceCols = [
+    { key: 'name', header: 'Device', render: (row: Device) => <div><strong>{row.Name}</strong><p className="text-xs text-slate-500">{row.Model ?? row.Brand} · {row.MiddlewareDependent ? 'Local middleware' : 'Direct LAN'}</p></div> },
+    { key: 'endpoint', header: 'Endpoint', render: (row: Device) => <div>{row.IpAddress}:{row.Port}<p className="text-xs text-slate-500">{row.Protocol.toUpperCase()}</p></div> },
+    { key: 'health', header: 'Health', render: (row: Device) => <HealthBadge device={row} /> },
+    { key: 'sync', header: 'Synchronization', render: (row: Device) => <div>{row.SyncStage ? stage(row.SyncStage) : row.ScheduledSyncEnabled ? 'Scheduled' : 'Manual only'}<p className="text-xs text-slate-500">{date(row.LastSyncAt)}</p></div> },
+    { key: 'latency', header: 'Last probe', render: (row: Device) => row.ConnectionLatencyMs == null ? '—' : `${row.ConnectionLatencyMs} ms` },
+    { key: 'actions', header: 'Actions', render: actions }
+  ];
+  return <div className="fleet-center space-y-4">
+    <PageHeader title="Device Control Center" description="Offline-first fleet monitoring, diagnostics and synchronization" actions={<div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={refresh}><RotateCcw size={16}/> Refresh</Button>{admin && <Button onClick={() => setTab('discovery')}><Plus size={16}/> Add Device</Button>}</div>}/>
+    <div role="status" className="flex items-center gap-2 rounded-xl border border-line bg-white p-3 text-sm text-ink"><span className={`h-2 w-2 rounded-full ${signalR.isConnected ? 'bg-emerald-500' : 'bg-amber-500'}`}/>{signalR.isConnected ? 'Real-time: Live' : 'Real-time unavailable · local polling active'}</div>
+    <Tabs items={tabs} active={tab} onChange={value => setTab(value as TabId)}/>
+    {tab === 'overview' && (dashboard.isLoading ? <Skeleton rows={5}/> : dashboard.isError ? <ErrorState message={getErrorMessage(dashboard.error)} onRetry={() => void dashboard.refetch()}/> : d && <>
+      <div className="dashboard-kpis grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Kpi label="Registered" value={d.TotalDevices} icon={<Cpu size={18}/>}/><Kpi label="Online" value={d.OnlineDevices} icon={<CheckCircle size={18}/>} tone="green"/>
+        <Kpi label="Offline" value={d.OfflineDevices} icon={<XCircle size={18}/>} tone="red"/><Kpi label="Degraded" value={d.ErrorDevices} icon={<AlertTriangle size={18}/>} tone="amber"/>
       </div>
-    ) },
-  ];
-
-  const syncHistoryColumns = [
-    { key: 'deviceId', header: 'Device', render: (row: SyncLog) => row.DeviceId },
-    { key: 'succeeded', header: 'Result', render: (row: SyncLog) => (
-      <StatusBadge status={row.Succeeded ? 'online' : 'offline'} />
-    ) },
-    { key: 'code', header: 'Code', render: (row: SyncLog) => row.Code ?? '—' },
-    { key: 'message', header: 'Message', render: (row: SyncLog) => row.Message ?? '—' },
-    { key: 'records', header: 'Records', render: (row: SyncLog) => `${row.RecordsAccepted} accepted, ${row.DuplicatesIgnored} dupes, ${row.Quarantined} quarantined` },
-    { key: 'duration', header: 'Duration', render: (row: SyncLog) => `${row.DurationMs}ms` },
-    { key: 'started', header: 'Started', render: (row: SyncLog) => formatDateTime(row.StartedAt) },
-    { key: 'completed', header: 'Completed', render: (row: SyncLog) => formatDateTime(row.CompletedAt) },
-  ];
-
-  const tabs: { id: TabId; label: string }[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'devices', label: 'Devices' },
-    ...(admin ? [{ id: 'discovery' as TabId, label: 'Discover' }, { id: 'network' as TabId, label: 'Network' }] : []),
-    { id: 'sync-history', label: 'Sync History' },
-    { id: 'notifications', label: 'Notifications' },
-    { id: 'settings', label: 'Settings' },
-  ];
-
-  // Build metric cards
-  const metricCards = metrics ? [
-    { label: 'Total Devices', value: metrics.TotalDevices, icon: <Cpu className="h-5 w-5" /> },
-    { label: 'Online', value: metrics.OnlineDevices, icon: <CheckCircle className="h-5 w-5" />, tone: 'green' as const },
-    { label: 'Offline', value: metrics.OfflineDevices, icon: <XCircle className="h-5 w-5" />, tone: 'slate' as const },
-    { label: 'Reconnecting', value: metrics.ReconnectingDevices, icon: <Loader2 className="h-5 w-5 animate-spin" />, tone: 'amber' as const },
-    { label: 'Errors', value: metrics.ErrorDevices, icon: <AlertTriangle className="h-5 w-5" />, tone: 'red' as const },
-    { label: 'Disabled', value: metrics.DisabledDevices, icon: <Minus className="h-5 w-5" />, tone: 'slate' as const },
-    { label: 'Needs Attention', value: metrics.RequiringAttention, icon: <AlertTriangle className="h-5 w-5" />, tone: 'amber' as const },
-    { label: 'Synced Today', value: metrics.SyncToday, icon: <RotateCcw className="h-5 w-5" />, tone: 'green' as const },
-    { label: 'Failed (7d)', value: metrics.FailedSyncsWeek, icon: <AlertTriangle className="h-5 w-5" />, tone: 'red' as const },
-    { label: 'Quarantined', value: metrics.QuarantinedToday, icon: <Shield className="h-5 w-5" />, tone: 'blue' as const },
-  ] : [];
-
-  const quickActions = [
-    admin ? { label: 'Add Device', icon: <Plus className="h-6 w-6" />, subtitle: 'Discover or manually register', onClick: () => setActiveTab('discovery') } : null,
-    admin ? { label: 'Network Diagnostics', icon: <Wifi className="h-6 w-6" />, subtitle: 'Fix connection issues', onClick: () => setActiveTab('network') } : null,
-    { label: 'Sync History', icon: <History className="h-6 w-6" />, subtitle: 'Review synchronization logs', onClick: () => setActiveTab('sync-history') },
-  ].filter(Boolean) as Array<{ label: string; icon: any; subtitle: string; onClick: () => void }>;
-
-  return (
-    <div className="device-control-center">
-      <PageHeader
-        title="Device Control Center"
-        description="Unified biometric device management, discovery, and real-time monitoring"
-        actions={
-          <div className="flex gap-2">
-            <Button variant="secondary" onClick={() => { refetchMetrics(); refetchDevices(); }} disabled={metricsLoading || devicesLoading}>
-              <RotateCcw className={`h-4 w-4 ${metricsLoading || devicesLoading ? 'animate-spin' : ''}`} /> Refresh
-            </Button>
-            {admin && (
-              <Button onClick={() => setActiveTab('discovery')}>
-                <Plus className="h-4 w-4" /> Add Device
-              </Button>
-            )}
-          </div>
-        }
-      />
-
-      {/* SignalR Connection Status */}
-      <div className={`mb-4 flex items-center gap-2 px-4 py-2 rounded-lg ${signalR.isConnected ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'}`}>
-        <span className={`flex h-2 w-2 rounded-full ${signalR.isConnected ? 'bg-green-500' : signalR.isConnecting ? 'bg-amber-500 animate-pulse' : 'bg-red-500'}`} />
-        <span className="text-sm font-medium">
-          {signalR.isConnected ? 'Real-time: Live' : signalR.isConnecting ? 'Real-time: Connecting…' : 'Real-time: Disconnected'}
-        </span>
-        {signalR.connectionError && <span className="text-xs ml-2 opacity-80">{signalR.connectionError}</span>}
+      <div className="grid gap-4 xl:grid-cols-[1fr_1.5fr]">
+        <Card><div className="border-b border-line px-4 py-3"><h3 className="font-semibold text-ink">Fleet availability</h3></div><DeviceDonut {...fleetDistribution(d)}/><div className="grid grid-cols-2 gap-3 border-t border-line p-4 text-sm"><div><p className="text-xs text-slate-500">Auth failed</p><strong className="text-rose-700">{d.AuthenticationFailedDevices}</strong></div><div><p className="text-xs text-slate-500">Disabled</p><strong>{d.DisabledDevices}</strong></div></div></Card>
+        <Card><div className="flex items-center gap-2 border-b border-line px-4 py-3"><Activity size={17} className="text-accent"/><h3 className="font-semibold text-ink">Synchronization activity</h3></div>
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">{[
+            ['Active syncs', d.ActiveSyncs], ['Pending recovery', d.PendingRecovery], ['Due for sync', d.PendingSyncs], ['Interrupted syncs', d.InterruptedSyncs],
+            ['Completed today (UTC)', d.SyncToday], ['Failed syncs · 7 days', d.FailedSyncsWeek], ['Quarantined today (UTC)', d.QuarantinedToday]
+          ].map(([label,count]) => <div key={label} className="rounded-lg border border-line p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-lg font-semibold tabular-nums text-ink">{count}</p></div>)}</div>
+        </Card>
       </div>
-
-      {/* Tab Navigation */}
-      <Tabs items={tabs} active={activeTab} onChange={setActiveTab as (id: string) => void} />
-
-      {/* Overview Tab */}
-      {activeTab === 'overview' && (
-        <>
-          {metricsLoading ? (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
-              {[...Array(5)].map((_, i) => (
-                <Skeleton key={i} rows={1} />
-              ))}
-            </div>
-          ) : metrics && (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
-              {metricCards.map((m, i) => (
-                <Kpi key={i} label={m.label} value={m.value} icon={m.icon} tone={m.tone} />
-              ))}
-            </div>
-          )}
-
-          <Card className="mt-6">
-            <div className="p-4">
-              <h3 className="text-lg font-medium mb-4">Quick Actions</h3>
-              <div className="grid gap-3 md:grid-cols-3">
-                {quickActions.map((action, i) => (
-                  <Button key={i} variant="secondary" onClick={action.onClick} className="h-24 flex flex-col items-center justify-center gap-2">
-                    {action.icon}
-                    <span>{action.label}</span>
-                    <span className="text-xs text-muted-foreground">{action.subtitle}</span>
-                  </Button>
-                ))}
-              </div>
-            </div>
-          </Card>
-        </>
-      )}
-
-      {/* Devices Tab */}
-      {activeTab === 'devices' && (
-        <Card>
-          <div className="p-4">
-            <div className="flex flex-wrap gap-3 mb-4">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-                  placeholder="Search devices..."
-                  className="w-full pl-10 pr-4 py-2 rounded border bg-background"
-                />
-              </div>
-              <select
-                value={statusFilter}
-                onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-                className="min-w-[150px] rounded border px-3 py-2 text-sm bg-background"
-              >
-                <option value="">All Status</option>
-                <option value="online">Online</option>
-                <option value="offline">Offline</option>
-                <option value="error">Error</option>
-                <option value="disabled">Disabled</option>
-                <option value="reconnecting">Reconnecting</option>
-              </select>
-              <select
-                value={brandFilter}
-                onChange={(e) => { setBrandFilter(e.target.value); setPage(1); }}
-                className="min-w-[150px] rounded border px-3 py-2 text-sm bg-background"
-              >
-                <option value="">All Brands</option>
-                <option value="zkteco">ZKTeco</option>
-                <option value="hikvision">Hikvision</option>
-              </select>
-              <select
-                value={protocolFilter}
-                onChange={(e) => { setProtocolFilter(e.target.value); setPage(1); }}
-                className="min-w-[150px] rounded border px-3 py-2 text-sm bg-background"
-              >
-                <option value="">All Protocols</option>
-                <option value="tcp">TCP</option>
-                <option value="isapi">ISAPI</option>
-                <option value="http">HTTP</option>
-                <option value="https">HTTPS</option>
-                <option value="push">PUSH</option>
-                <option value="file">File</option>
-              </select>
-              <Button variant="secondary" onClick={() => { refetchDevices(); refetchMetrics(); }} disabled={devicesLoading}>
-                <RotateCcw className={`h-4 w-4 ${devicesLoading ? 'animate-spin' : ''}`} />
-              </Button>
-            </div>
-
-            {devicesLoading ? (
-              <div className="grid gap-4">
-                {[...Array(5)].map((_, i) => (
-                  <Skeleton key={i} rows={1} />
-                ))}
-              </div>
-            ) : devicesData?.items.length === 0 ? (
-              <EmptyState title="No devices found" description="Adjust filters or add a new device." />
-            ) : devicesData && (
-              <>
-                <DataTable
-                  rows={devicesData.items}
-                  columns={deviceColumns}
-                  rowKey={(row: DeviceRow) => row.Id}
-                />
-                <div className="mt-4 flex items-center justify-between">
-                  <span className="text-sm text-muted-foreground">
-                    Showing {(page - 1) * pageSize + 1} to {Math.min(page * pageSize, devicesData.total)} of {devicesData.total}
-                  </span>
-                  <div className="flex gap-2">
-                    <Button variant="secondary" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>Previous</Button>
-                    <Button variant="secondary" onClick={() => setPage(p => p + 1)} disabled={page * pageSize >= devicesData.total}>Next</Button>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        </Card>
-      )}
-
-      {/* Discovery Tab */}
-      {activeTab === 'discovery' && (
-        <NetworkDiscoveryPage embedded />
-      )}
-
-      {/* Network Tab */}
-      {activeTab === 'network' && (
-        <NetworkDiscoveryPage embedded />
-      )}
-
-      {/* Sync History Tab */}
-      {activeTab === 'sync-history' && (
-        <Card>
-          <div className="p-4">
-            <h3 className="text-lg font-medium mb-4">Synchronization History</h3>
-            <div className="flex gap-3 mb-4">
-              <select
-                value={protocolFilter}
-                onChange={(e) => { setProtocolFilter(e.target.value); setPage(1); }}
-                className="min-w-[150px] rounded border px-3 py-2 text-sm bg-background"
-              >
-                <option value="">All Results</option>
-                <option value="success">Success</option>
-                <option value="failed">Failed</option>
-              </select>
-              <Button variant="secondary" onClick={() => refetchSyncHistory()} disabled={syncHistoryLoading}>
-                <RotateCcw className={`h-4 w-4 ${syncHistoryLoading ? 'animate-spin' : ''}`} />
-              </Button>
-            </div>
-
-            {syncHistoryLoading ? (
-              <div className="grid gap-4">
-                {[...Array(5)].map((_, i) => (
-                  <Skeleton key={i} rows={1} />
-                ))}
-              </div>
-            ) : syncHistory && syncHistory.items.length === 0 ? (
-              <EmptyState title="No synchronization history" description="No sync operations recorded yet." />
-            ) : syncHistory && (
-              <>
-                <DataTable
-                  rows={syncHistory.items}
-                  columns={syncHistoryColumns}
-                  rowKey={(row: SyncLog) => row.Id}
-                />
-                <div className="mt-4 flex items-center justify-between">
-                  <span className="text-sm text-muted-foreground">
-                    Showing {(page - 1) * pageSize + 1} to {Math.min(page * pageSize, syncHistory.total)} of {syncHistory.total}
-                  </span>
-                  <div className="flex gap-2">
-                    <Button variant="secondary" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}>Previous</Button>
-                    <Button variant="secondary" onClick={() => setPage(p => p + 1)} disabled={page * pageSize >= syncHistory.total}>Next</Button>
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        </Card>
-      )}
-
-      {/* Notifications Tab */}
-      {activeTab === 'notifications' && (
-        <NotificationFeed />
-      )}
-
-      {/* Settings Tab */}
-      {activeTab === 'settings' && (
-        <Card className="p-6">
-          <h3 className="text-lg font-medium mb-6">Supported Protocols</h3>
-          {protocols && (
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              {protocols.map((protocol: ProtocolInfo) => (
-                <Card key={protocol.Id} className="p-4">
-                  <h4 className="font-medium mb-2">{protocol.Name}</h4>
-                  <p className="text-sm text-muted-foreground mb-3">{protocol.Description}</p>
-                  <div className="flex flex-wrap gap-1">
-                    {protocol.Capabilities.map((cap: string) => (
-                      <span key={cap} className="px-2 py-0.5 text-xs rounded bg-muted">{cap}</span>
-                    ))}
-                  </div>
-                </Card>
-              ))}
-            </div>
-          )}
-        </Card>
-      )}
-
-      {/* Device Detail Drawer */}
-      {showDeviceDrawer && deviceDetail && (
-        <div className="fixed inset-0 z-50 flex items-end justify-end bg-black/20 p-4">
-          <div className="w-96 h-full bg-white rounded-xl shadow-xl overflow-hidden flex flex-col">
-            <div className="p-4 border-b flex items-center justify-between">
-              <h2 className="text-xl font-medium">Device Details</h2>
-              <Button variant="ghost" onClick={() => setShowDeviceDrawer(false)}>
-                <X className="h-5 w-5" />
-              </Button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4">
-                <div className="space-y-4 mt-4">
-                  <dl className="grid grid-cols-2 gap-3 text-sm">
-                    <div><dt className="text-muted-foreground">Name</dt><dd className="font-medium">{deviceDetail.Device.Name}</dd></div>
-                    <div><dt className="text-muted-foreground">Brand</dt><dd className="capitalize">{deviceDetail.Device.Brand}</dd></div>
-                    <div><dt className="text-muted-foreground">Model</dt><dd>{deviceDetail.Device.Model ?? '—'}</dd></div>
-                    <div><dt className="text-muted-foreground">Serial</dt><dd>{deviceDetail.Device.SerialNumber ?? '—'}</dd></div>
-                    <div><dt className="text-muted-foreground">IP Address</dt><dd>{deviceDetail.Device.IpAddress}:{deviceDetail.Device.Port}</dd></div>
-                    <div><dt className="text-muted-foreground">Protocol</dt><dd>{deviceDetail.Device.Protocol.toUpperCase()}</dd></div>
-                    <div><dt className="text-muted-foreground">Status</dt><dd><StatusBadge status={deviceDetail.Device.Status === 'online' ? 'online' : deviceDetail.Device.Status === 'offline' ? 'offline' : deviceDetail.Device.Status === 'error' ? 'offline' : 'warning'} /></dd></div>
-                    <div><dt className="text-muted-foreground">Enabled</dt><dd>{deviceDetail.Device.IsEnabled ? 'Yes' : 'No'}</dd></div>
-                    <div><dt className="text-muted-foreground">Last Seen</dt><dd>{deviceDetail.Device.LastSeenAt ? formatRelativeTime(deviceDetail.Device.LastSeenAt) : 'Never'}</dd></div>
-                    <div><dt className="text-muted-foreground">Last Sync</dt><dd>{deviceDetail.Device.LastSyncAt ? formatRelativeTime(deviceDetail.Device.LastSyncAt) : 'Never'}</dd></div>
-                    <div><dt className="text-muted-foreground">Failures</dt><dd>{deviceDetail.Device.ConsecutiveFailures}</dd></div>
-                    <div><dt className="text-muted-foreground">Next Retry</dt><dd>{deviceDetail.Device.NextAttemptAt ? formatRelativeTime(deviceDetail.Device.NextAttemptAt) : '—'}</dd></div>
-                  </dl>
-                  {deviceDetail.Device.LastError && (
-                    <div className="p-3 rounded bg-red-50 border border-red-200">
-                      <p className="text-sm text-red-700 font-medium">Last Error</p>
-                      <p className="text-sm text-red-600 mt-1">{deviceDetail.Device.LastError}</p>
-                    </div>
-                  )}
-                </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
+      <Card className="grid gap-4 p-4 sm:grid-cols-2"><div><p className="text-xs text-slate-500">Latest successful connection</p><strong>{date(d.LastConnection)}</strong></div><div><p className="text-xs text-slate-500">Latest confirmed attendance sync</p><strong>{date(d.LastAttendanceSync)}</strong></div></Card>
+      <div className="grid gap-4 md:grid-cols-2">{[{ name: 'Vendor distribution', data: d.VendorDistribution }, { name: 'Protocol distribution', data: d.ProtocolDistribution }].map(group => <Card className="p-4" key={group.name}><h3 className="mb-3 font-semibold">{group.name}</h3>{!group.data.length && <p className="text-sm text-slate-500">No devices registered.</p>}{group.data.map(item => <div key={item.Name} className="mb-3"><div className="flex justify-between text-sm"><span>{item.Name}</span><strong>{item.Count}</strong></div><div className="mt-1 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-accent" style={{ width: `${item.Count / Math.max(1, d.TotalDevices) * 100}%` }}/></div></div>)}</Card>)}</div>
+      <Card className="p-4"><h3 className="mb-3 font-semibold">Recent device errors</h3>{!d.RecentErrors.length ? <p className="text-sm text-slate-500">No recorded errors.</p> : d.RecentErrors.map(error => <button key={error.Id} onClick={() => setSelected(error.Id)} className="block w-full border-b border-line p-3 text-left"><strong>{error.Name} · {error.Code}</strong><p className="text-sm text-slate-500">{error.Recovery}</p></button>)}</Card>
+      <div className="flex flex-wrap gap-2"><Button onClick={() => setTab('devices')}>Manage fleet</Button>{admin && <Button variant="secondary" onClick={() => setTab('network')}><Wifi size={16}/> Network diagnostics</Button>}</div>
+    </>)}
+    {tab === 'devices' && <Card className="space-y-4 p-4">
+      <div className="flex flex-wrap gap-2">
+        <input aria-label="Search devices" placeholder="Name, IP, model or serial" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} className={`${inputStyle} min-w-48 flex-1`}/>
+        <select aria-label="Vendor" className={selectStyle} value={brand} onChange={e => { setBrand(e.target.value); setPage(1); }}><option value="">All vendors</option>{d?.VendorDistribution.map(x => <option key={x.Name}>{x.Name}</option>)}</select>
+        <select aria-label="Connection status" className={selectStyle} value={status} onChange={e => { setStatus(e.target.value); setPage(1); }}><option value="">All statuses</option>{['online','offline','degraded','auth-failed','disabled'].map(x => <option key={x} value={x}>{stage(x)}</option>)}</select>
+        <select aria-label="Protocol" className={selectStyle} value={protocol} onChange={e => { setProtocol(e.target.value); setPage(1); }}><option value="">All protocols</option>{d?.ProtocolDistribution.map(x => <option key={x.Name}>{x.Name}</option>)}</select>
+        <Button variant={view === 'table' ? 'primary' : 'secondary'} onClick={() => setView('table')} aria-pressed={view === 'table'}>Table</Button><Button variant={view === 'cards' ? 'primary' : 'secondary'} onClick={() => setView('cards')} aria-pressed={view === 'cards'}>Cards</Button>
+      </div>
+      {devices.isLoading ? <Skeleton rows={5}/> : devices.isError ? <ErrorState message={getErrorMessage(devices.error)} onRetry={() => void devices.refetch()}/> : !devices.data?.items.length ? <EmptyState title="No devices found" description="Adjust filters or register a device."/> : <>
+        {view === 'table' ? <DataTable rows={devices.data.items} columns={deviceCols} rowKey={r => r.Id}/> : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{devices.data.items.map(row => <Card key={row.Id} className="space-y-3 p-4"><div className="flex justify-between gap-2"><strong>{row.Name}</strong><HealthBadge device={row}/></div><p className="text-sm text-slate-500">{row.Model ?? row.Brand} · {row.IpAddress}:{row.Port}</p><p className="text-sm">{row.MiddlewareDependent ? 'Local middleware' : 'Direct LAN'} · {row.SyncStage ? stage(row.SyncStage) : row.ScheduledSyncEnabled ? 'Scheduled' : 'Manual only'}</p>{actions(row)}</Card>)}</div>}
+        <Pagination page={page} pageSize={pageSize} total={devices.data.total} onPage={setPage}/>
+      </>}
+    </Card>}
+    {(tab === 'discovery' || tab === 'network') && admin && <NetworkDiscoveryPage embedded/>}
+    {tab === 'sync-history' && <Card className="space-y-3 p-4"><div className="flex flex-wrap gap-2"><Button variant={!legacyHistory ? 'primary' : 'secondary'} onClick={() => { setLegacyHistory(false); setHistoryPage(1); }}>Fleet history</Button><Button variant={legacyHistory ? 'primary' : 'secondary'} onClick={() => { setLegacyHistory(true); setHistoryPage(1); }}>Previous history</Button></div>{legacyHistory ? <p className="text-sm text-slate-500">Historical outbox outcomes retained before fleet tracking began. Record counts are unavailable.</p> : <select aria-label="Sync result" className={selectStyle} value={historyFilter} onChange={e => { setHistoryFilter(e.target.value); setHistoryPage(1); }}><option value="">All results</option><option value="true">Completed</option><option value="false">Failed</option></select>}
+      {history.isLoading ? <Skeleton rows={5}/> : history.isError ? <ErrorState message={getErrorMessage(history.error)} onRetry={() => void history.refetch()}/> : !history.data?.items.length ? <EmptyState title="No fleet sync history" description="New synchronization runs will be recorded here."/> : <><DataTable rows={history.data.items} rowKey={r => r.Id} columns={[{ key: 'device', header: 'Device', render: r => <button className="text-accent" onClick={() => setSelected(r.DeviceId)}>{r.DeviceName ?? r.DeviceId}</button> }, ...historyColumns]}/><Pagination page={historyPage} pageSize={pageSize} total={history.data.total} onPage={setHistoryPage}/></>}
+    </Card>}
+    {tab === 'notifications' && <NotificationFeed/>}
+    {tab === 'settings' && <Card className="space-y-4 p-4"><h3 className="font-semibold">Supported adapters</h3>{protocols.isError ? <ErrorState message={getErrorMessage(protocols.error)} onRetry={() => void protocols.refetch()}/> : protocols.isLoading ? <Skeleton rows={3}/> : <div className="grid gap-3 md:grid-cols-2">{protocols.data?.map(p => <Card key={p.Id} className="p-4"><strong>{p.Name}</strong><p className="text-sm text-slate-500">{p.Description}</p><p className="mt-2 text-sm">{p.Capabilities.join(' · ')}</p></Card>)}</div>}<p className="text-sm text-slate-500">eSSL, Realtime, Nitgen and unidentified OEM: pending validated protocol or SDK. Adapter availability does not confirm hardware compatibility.</p></Card>}
+    <Drawer open={!!selected} onClose={() => setSelected(null)} title={detail.data?.Device.Name ?? 'Device details'} subtitle="Health, controls and local synchronization">
+      {detail.isLoading ? <Skeleton rows={4}/> : detail.isError ? <ErrorState message={getErrorMessage(detail.error)} onRetry={() => void detail.refetch()}/> : detail.data && <DeviceDetails key={detail.data.Device.Id} detail={detail.data} admin={admin} busy={busy(detail.data.Device)} run={operation => run(detail.data!.Device, operation)} cancelSync={() => { const row = detail.data!.Device; if (row.ActiveRunId) cancel.mutate({ id: row.Id, runId: row.ActiveRunId }); }} cancelPending={cancel.isPending} saveSchedule={(enabled, intervalSeconds) => schedule.mutate({ id: detail.data!.Device.Id, enabled, intervalSeconds })}/>}
+    </Drawer>
+  </div>;
 }
 
-interface SyncLog {
-  Id: string;
-  DeviceId: string;
-  Succeeded: boolean;
-  Code: string;
-  Message: string;
-  RecordsRetrieved: number;
-  RecordsAccepted: number;
-  DuplicatesIgnored: number;
-  Quarantined: number;
-  Failed: number;
-  StartedAt: string;
-  CompletedAt: string;
-  DurationMs: number;
-}
-
-interface ProtocolInfo {
-  Id: string;
-  Name: string;
-  Description: string;
-  Capabilities: string[];
+function DeviceDetails({ detail, admin, busy, run, saveSchedule, cancelSync, cancelPending }: { detail: Detail; admin: boolean; busy: boolean; run: (operation: string) => void; saveSchedule: (enabled: boolean, interval: number) => void; cancelSync: () => void; cancelPending: boolean }) {
+  const row = detail.Device;
+  const [enabled, setEnabled] = useState(row.ScheduledSyncEnabled);
+  const [interval, setInterval] = useState(row.SyncIntervalSeconds);
+  const toast = useToast();
+  const info = [
+    ['Endpoint', `${row.IpAddress}:${row.Port}`], ['Transport', row.MiddlewareDependent ? 'Local middleware' : 'Direct LAN'],
+    ['Protocol', row.Protocol], ['Model', row.Model ?? 'Unknown'], ['Serial', row.SerialNumber ?? 'Unknown'], ['Firmware', row.FirmwareVersion ?? 'Not retrieved'],
+    ['Last connection', date(row.LastConnectedAt)], ['Last communication', date(row.LastSeenAt)], ['Last event sync', date(row.LastSyncAt)],
+    ['Last attendance sync', date(row.LastAttendanceSyncAt)], ['Last successful probe latency', row.ConnectionLatencyMs == null ? 'Not measured' : `${row.ConnectionLatencyMs} ms`],
+    ['Consecutive failures', row.ConsecutiveFailures], ['Retry after', date(row.NextAttemptAt)], ['Checkpoint', row.CheckpointPresent ? 'Stored' : 'None'],
+    ['Credentials', row.CredentialsEncrypted ? 'Protected credentials stored' : 'No stored credentials'],
+    ['Network', row.NetworkReachability], ['Protocol health', row.ProtocolConnectivity], ['Authentication', row.Authentication], ['Middleware', row.MiddlewareStatus]
+  ];
+  async function exportDiagnostics() {
+    try {
+      const response = await api.get(`/device-control/devices/${row.Id}/diagnostic-export`);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(response.data, null, 2)], { type: 'application/json' }));
+      const a = document.createElement('a'); a.href = url; a.download = 'device-diagnostics.json'; a.click(); URL.revokeObjectURL(url);
+    } catch (error) { toast(getErrorMessage(error), 'error'); }
+  }
+  return <div className="space-y-5">
+    <div className="flex flex-wrap items-center gap-2"><HealthBadge device={row}/>{row.SyncStage && <StatusBadge status="warning" label={stage(row.SyncStage)}/>} {busy && <span role="status" className="text-sm">Operation in progress…</span>}</div>
+    {row.LastError && <Card className="border-amber-400 p-3"><strong>{row.LastErrorCode}</strong><p className="text-sm">{row.LastError}</p></Card>}
+    <dl className="grid grid-cols-2 gap-3 text-sm">{info.map(([key, val]) => <div key={key}><dt className="text-slate-500">{key}</dt><dd className="break-words font-medium">{val}</dd></div>)}</dl>
+    <Card className="p-3"><strong>Adapter capabilities</strong><p className="mt-1 text-sm">{row.Capabilities}</p><p className="mt-2 text-xs text-slate-500">Capability is adapter-level, not proof of physical compatibility. Cancellation stops the local sync job where possible; committed records remain. No physical disconnect command is issued.</p></Card>
+    {admin && <><div className="flex flex-wrap gap-2">
+      {row.CanTest && <><Button disabled={busy} variant="secondary" onClick={() => run('test')}>Test connection</Button>{!row.IsEnabled && <Button disabled={busy} variant="secondary" onClick={() => run('connect')}>Connect and enable</Button>}<Button disabled={busy || !row.IsEnabled} variant="secondary" onClick={() => run('reconnect')}>Reconnect (probe)</Button><Button disabled={busy} variant="secondary" onClick={() => run('diagnostics')}>Refresh diagnostics</Button></>}
+      {row.ActiveRunId && <Button variant="secondary" disabled={row.CancelRequested || cancelPending} onClick={cancelSync}>{row.CancelRequested ? "Cancellation requested" : "Cancel synchronization"}</Button>}
+      {row.CanSync && <Button disabled={busy || !row.IsEnabled} onClick={() => run('sync')}>{row.LastError ? 'Retry synchronization' : 'Sync now'}</Button>}
+      <Button disabled={busy} variant="secondary" onClick={() => run(row.IsEnabled ? 'disconnect' : 'resume')}>{row.IsEnabled ? 'Disconnect collection' : 'Enable device'}</Button>
+      <Button variant="secondary" onClick={exportDiagnostics}>Export diagnostics</Button>
+      {!busy && <Link className="inline-flex items-center rounded-xl border border-line px-4 py-2 text-sm font-semibold text-accent" to={`/devices?edit=${row.Id}`}>Edit configuration</Link>}
+    </div>{row.CanSync && <form className="space-y-3 rounded-xl border border-line p-4" onSubmit={e => { e.preventDefault(); saveSchedule(enabled, interval); }}><h3 className="font-semibold">Synchronization schedule</h3><label className="flex gap-2"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/> Enable scheduled synchronization</label><label className="block text-sm">Polling interval (seconds)<input className={`ml-2 ${inputStyle} w-24`} type="number" min={1} max={3600} required value={interval} onChange={e => setInterval(Number(e.target.value))}/></label><Button type="submit" disabled={busy || interval < 1 || interval > 3600}>Save schedule</Button></form>}</>}
+    <h3 className="font-semibold">Recent connection probes</h3>{detail.HealthHistory.length ? <ul className="divide-y divide-line rounded-xl border border-line">{detail.HealthHistory.map(x => <li key={x.Id} className="flex flex-wrap justify-between gap-2 p-3 text-sm"><span>{x.Action === 'device.diagnostics' ? 'Diagnostics' : x.Action === 'device.connect' ? 'Connect' : x.Action === 'device.reconnect' ? 'Reconnect' : 'Connection test'} · {x.Outcome}</span><span className="text-slate-500">{date(x.CreatedAt)}</span></li>)}</ul> : <p className="text-sm text-slate-500">No recent probes recorded.</p>}
+    <h3 className="font-semibold">Recent synchronization history</h3>{detail.SyncHistory.length ? <DataTable rows={detail.SyncHistory} columns={historyColumns} rowKey={r => r.Id}/> : <EmptyState title="No sync runs" description="History begins with the next synchronization."/>}
+  </div>;
 }

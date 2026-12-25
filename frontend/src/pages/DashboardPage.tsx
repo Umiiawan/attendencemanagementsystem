@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlarmClock, ArrowDownRight, ArrowUpRight, CalendarDays, MonitorSmartphone, DoorOpen, Fingerprint, RadioTower, RefreshCw, Users } from 'lucide-react';
+import { AlarmClock, ArrowDownRight, ArrowUpRight, CalendarDays, Fingerprint, RadioTower, RefreshCw, Users } from 'lucide-react';
 import { api, getErrorMessage } from '../lib/api';
 import { useAuthStore } from '../lib/auth';
 import { useHub } from '../lib/hooks/useHub';
@@ -14,37 +14,51 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { EmployeeAvatar, ProtectedImage } from '../components/ui/EmployeeAvatar';
 import { EmptyState, ErrorState, SectionTitle, Skeleton } from '../components/ui/primitives';
+import { attendanceRate, fleetDistribution } from "./dashboardMetrics";
+import { AttendanceTrend, DeviceDonut } from "./DashboardCharts";
+import { useNotifications } from "../features/notifications/hooks/useNotifications";
 import { useLicense } from '../features/license/hooks/useLicense';
 import type { Alarm, AttendanceDashboard, AttendanceLog, DeviceRow, Door, DoorEvent, Page } from '../lib/types';
 
 export function DashboardPage() {
-  const role = useAuthStore((state) => state.user?.role ?? '');
+  const role = useAuthStore((state) => state.user?.role?.toLowerCase() ?? '');
   const canSeeDevices = ['admin', 'guard'].includes(role.toLowerCase());
   const queryClient = useQueryClient();
   const today = localDate();
-  const days = useMemo(() => Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(`${today}T00:00:00`);
-    date.setDate(date.getDate() - (6 - index));
+  const [selectedDate, setSelectedDate] = useState(today);
+  const [range, setRange] = useState(7);
+  const days = useMemo(() => Array.from({ length: range }, (_, index) => {
+    const date = new Date(`${selectedDate}T00:00:00`);
+    date.setDate(date.getDate() - (range - 1 - index));
     return localDate(date);
-  }), [today]);
+  }), [selectedDate, range]);
 
   const employees = useQuery({ queryKey: ['dash', 'employees'], queryFn: async () => (await api.get<Page<{ id: string }>>('/employees', { params: { page: 1, pageSize: 1 } })).data });
   const devices = useQuery({ queryKey: ['dash', 'devices'], queryFn: async () => (await api.get<Page<DeviceRow>>('/devices', { params: { page: 1, pageSize: 100 } })).data });
   const doors = useQuery({ queryKey: ['dash', 'doors'], queryFn: async () => (await api.get<Door[]>('/doors')).data });
   const attendance = useQuery({
     queryKey: ['dash', 'attendance', days.join()],
-    queryFn: async () => (await api.get<AttendanceDashboard>('/attendance/dashboard', { params: { from: days[0], to: today } })).data
+    queryFn: async () => (await api.get<AttendanceDashboard>('/attendance/dashboard', { params: { from: days[0], to: selectedDate } })).data
   });
   const alarms = useQuery({ queryKey: ['dash', 'alarms'], queryFn: async () => (await api.get<Page<Alarm>>('/door-events/alarms', { params: { acknowledged: false, page: 1, pageSize: 5 } })).data });
   const events = useQuery({ queryKey: ['dash', 'events'], queryFn: async () => (await api.get<Page<DoorEvent>>('/door-events', { params: { page: 1, pageSize: 8 } })).data });
   const latestAttendance = useQuery({
-    queryKey: ['dash', 'latest-attendance', today],
-    queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { date: today, page: 1, pageSize: 1 } })).data
+    queryKey: ['dash', 'latest-attendance', selectedDate],
+    queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { date: selectedDate, page: 1, pageSize: 1 } })).data
   });
+  const fleet = useQuery({ queryKey: ['fleet','dashboard'], enabled: canSeeDevices, refetchInterval: 10000,
+    queryFn: async () => (await api.get<{ TotalDevices: number; OnlineDevices: number; OfflineDevices: number; ErrorDevices: number; AuthenticationFailedDevices: number; DisabledDevices: number; ActiveSyncs: number; PendingSyncs: number; PendingRecovery: number; FailedSyncsWeek: number; LastAttendanceSync: string | null }>('/device-control/dashboard')).data });
+  const notifications = useNotifications({ page: 1, pageSize: 5 });
   const [previewLog, setPreviewLog] = useState<AttendanceLog | null>(null);
+  const [params, setParams] = useSearchParams();
+  const linkedId = params.get('attendanceLog');
+  const linked = useQuery({ queryKey: ['dash', 'linked-attendance', linkedId], enabled: !!linkedId,
+    queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { logId: linkedId, pageSize: 1 } })).data.items[0] });
+  const shownLog = linkedId ? linked.data : previewLog;
   const license = useLicense();
 
   const hubState = useHub<unknown>('/ws/attendance', {
+    SnapshotAvailable: () => void queryClient.invalidateQueries({ queryKey: ['dash'] }),
     PunchReceived: () => void queryClient.invalidateQueries({ queryKey: ['dash'] }),
     SummaryUpdated: () => void queryClient.invalidateQueries({ queryKey: ['dash'] })
   }, () => void queryClient.invalidateQueries({ queryKey: ['dash'] }));
@@ -53,56 +67,70 @@ export function DashboardPage() {
     AlarmRaised: () => void queryClient.invalidateQueries({ queryKey: ['dash'] })
   });
 
-  const todaySummary = attendance.data?.days.find((day) => day.date === today);
-  const present = todaySummary?.present ?? 0;
-  const absent = todaySummary?.absent ?? 0;
-  const late = todaySummary?.late ?? 0;
-  const early = todaySummary?.earlyDepartures ?? 0;
-  const incomplete = todaySummary?.incomplete ?? 0;
+  const todaySummary = attendance.data?.days.find((day) => day.date === selectedDate);
+  const present = todaySummary?.total ? todaySummary.present : null;
+  const absent = todaySummary?.total ? todaySummary.absent : null;
+  const late = todaySummary?.total ? todaySummary.late : null;
+  const early = todaySummary?.total ? todaySummary.earlyDepartures : null;
+  const incomplete = todaySummary?.total ? todaySummary.incomplete : null;
   const deviceItems = devices.data?.items ?? [];
-  const online = deviceItems.filter((device) => device.status === 'online').length;
-  const offline = deviceItems.filter((device) => device.status === 'offline' || device.status === 'error').length;
-  const lastSync = deviceItems.reduce<string | null>((latest, device) => {
-    if (!device.lastSyncAt) return latest;
-    return !latest || new Date(device.lastSyncAt) > new Date(latest) ? device.lastSyncAt : latest;
-  }, null);
-  const pendingAlarms = alarms.data?.total ?? 0;
   const error = attendance.error ?? devices.error ?? doors.error ?? alarms.error;
-  const loading = attendance.isLoading || devices.isLoading;
   const trendRows = attendance.data?.days ?? [];
   const byDepartment = (attendance.data?.departments ?? []).slice(0, 5).map((row) => [row.department, { present: row.present, total: row.total }] as const);
-  const maxTrend = Math.max(1, ...trendRows.map((day) => Math.max(day.present + day.absent, day.late)));
+  const rate = attendanceRate(todaySummary);
 
   return (
     <div className="space-y-5">
-      <PageHeader title="Operations dashboard" description={`${today} · installation time zone ${license.data ? 'from settings' : 'unknown'}`}
+      <PageHeader title="Operations dashboard" description="Workforce attendance and local device operations"
         actions={<>
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-500">Date<input aria-label="Dashboard date" type="date" max={today} value={selectedDate} onChange={e => { if (e.target.value) setSelectedDate(e.target.value); }} className="rounded-lg border border-line px-2 py-2 text-sm" /></label>
           <Button variant="secondary" onClick={() => { void queryClient.invalidateQueries(); }}><RefreshCw size={15} />Refresh</Button>
-          <Link to="/attendance"><Button><CalendarDays size={15} />Attendance</Button></Link>
+          <Link to="/attendance" className="ui-button inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-white"><CalendarDays size={15} />Attendance</Link>
         </>} />
 
       {error && <ErrorState message={getErrorMessage(error)} onRetry={() => void queryClient.invalidateQueries()} />}
       {license.data?.isReadOnly && <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{license.data.message ?? 'License restricted: management actions are disabled.'}</div>}
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Kpi label="Employees" value={employees.data?.total ?? '—'} hint="Active directory" icon={<Users size={18} />} loading={employees.isLoading} tone="blue" />
-        <Kpi label="Present today" value={present} hint={`${absent} absent · ${late} late`} icon={<Fingerprint size={18} />} loading={loading} tone="green" />
-        <Kpi label="Incomplete punches" value={incomplete} hint={`${early} early departures`} icon={<AlarmClock size={18} />} loading={loading} tone="amber" />
-        <Kpi label="Unresolved alarms" value={pendingAlarms} hint="Requires acknowledgement" icon={<DoorOpen size={18} />} loading={alarms.isLoading} tone={pendingAlarms > 0 ? 'red' : 'violet'} />
+      <section aria-label="Selected day attendance" className="dashboard-kpis grid gap-3 grid-cols-2 md:grid-cols-3 2xl:grid-cols-6">
+        <Kpi label="Employees" value={employees.data?.total ?? '—'} hint="All directory records" icon={<Users size={18} />} loading={employees.isLoading} tone="blue" />
+        <Kpi label="Present" value={present ?? '—'} hint="Includes late and half-day" icon={<Fingerprint size={18} />} loading={attendance.isLoading} tone="green" />
+        <Kpi label="Absent" value={absent ?? '—'} icon={<Users size={18} />} loading={attendance.isLoading} tone="red" />
+        <Kpi label="Late" value={late ?? '—'} hint="Recorded late minutes" icon={<AlarmClock size={18} />} loading={attendance.isLoading} tone="amber" />
+        <Kpi label="Attendance rate" value={rate === null ? '—' : `${rate}%`} hint="Present / calculated records" tone="blue" loading={attendance.isLoading} />
+        <Kpi label="On leave" value="—" hint="Leave data not configured" tone="slate" />
       </section>
-
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Kpi label="Devices online" value={`${online}/${deviceItems.length}`} hint={`${offline} offline or error`} icon={<RadioTower size={18} />} loading={devices.isLoading} tone="blue" />
-        <Kpi label="Doors" value={doors.data?.length ?? '—'} hint="Configured entry points" icon={<DoorOpen size={18} />} loading={doors.isLoading} tone="violet" />
-        <Kpi label="Realtime" value={hubState === 'connected' ? 'Live' : hubState === 'reconnecting' ? 'Reconnecting' : 'Offline'} hint="SignalR attendance stream" icon={<MonitorSmartphone size={18} />} tone={hubState === 'connected' ? 'green' : 'amber'} />
-        <Kpi label="Last device sync" value={lastSync ? formatTime(lastSync) : '—'} hint={lastSync ? formatDateTime(lastSync) : 'No successful sync recorded'} icon={<RefreshCw size={18} />} loading={devices.isLoading} tone="blue" />
+      <section className="grid gap-4 xl:grid-cols-[1.5fr_1fr]">
+        <Card>
+          <SectionTitle title="Daily attendance trend" action={<label className="text-xs text-slate-500"><span className="sr-only">Trend period</span><select value={range} onChange={e => setRange(Number(e.target.value))} className="rounded-lg border border-line px-2 py-1.5"><option value={7}>7 days</option><option value={14}>14 days</option><option value={30}>30 days</option></select></label>} />
+          {attendance.isLoading ? <Skeleton rows={4} /> : attendance.isError ? <ErrorState message={getErrorMessage(attendance.error)} /> : <AttendanceTrend days={trendRows} />}
+        </Card>
+        <Card>
+          <SectionTitle title="Department attendance" action={<span className="text-xs text-slate-500">{selectedDate}</span>} />
+          {attendance.isLoading ? <Skeleton rows={4} /> : attendance.isError ? <ErrorState message={getErrorMessage(attendance.error)} /> : byDepartment.length === 0 ? <EmptyState title="No calculated attendance" /> : <ul className="space-y-4 p-4">{byDepartment.map(([name, value]) => <li key={name}><div className="mb-1.5 flex justify-between gap-2 text-sm"><span className="truncate">{name}</span><span className="font-semibold tabular-nums">{value.present}/{value.total}</span></div><div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-accent" style={{ width: `${value.present / Math.max(1, value.total) * 100}%` }} /></div></li>)}</ul>}
+        </Card>
+      </section>
+      <section className="grid gap-4 xl:grid-cols-[1fr_1.5fr]">
+        {canSeeDevices && <Card>
+          <SectionTitle title="Device availability" action={<Link to="/device-control" className="text-xs font-semibold text-accent">Fleet control</Link>} />
+          {fleet.isLoading ? <Skeleton rows={3} /> : fleet.isError || !fleet.data ? <ErrorState message="Fleet metrics unavailable." onRetry={() => void fleet.refetch()} /> : <DeviceDonut {...fleetDistribution(fleet.data)} />}
+        </Card>}
+        <Card>
+          <SectionTitle title="Operational health" action={<span className="text-xs text-slate-500">Current status</span>} />
+          <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
+            {[
+              ['Incomplete punches', incomplete ?? '—'], ['Early departures', early ?? '—'], ['Unresolved alarms', alarms.data?.total ?? '—'],
+              ['Active syncs', fleet.data?.ActiveSyncs ?? '—'], ['Pending recovery', fleet.data?.PendingRecovery ?? '—'], ['Failed syncs · 7d', fleet.data?.FailedSyncsWeek ?? '—'],
+              ['Doors', doors.data?.length ?? '—'], ['Realtime', hubState === 'connected' ? 'Live' : hubState === 'reconnecting' ? 'Reconnecting' : 'Offline'], ['Last attendance sync', fleet.data?.LastAttendanceSync ? formatTime(fleet.data.LastAttendanceSync) : '—']
+            ].map(([label, value]) => <div key={label} className="rounded-lg border border-line p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-base font-semibold text-ink tabular-nums">{value}</p></div>)}
+          </div>
+        </Card>
       </section>
 
       <Card className="overflow-hidden">
-        <SectionTitle title="Latest attendance" action={<span className="text-xs text-slate-500">Most recent chronologically accepted punch today</span>} />
+        <SectionTitle title="Latest attendance" action={<span className="text-xs text-slate-500">Latest accepted punch on selected date</span>} />
         {latestAttendance.isLoading ? <div className="p-4"><Skeleton rows={2} /></div>
           : latestAttendance.isError ? <div className="p-4"><ErrorState message={getErrorMessage(latestAttendance.error)} /></div>
-          : !latestAttendance.data?.items.length ? <EmptyState title="No attendance yet today" description="The latest accepted punch appears here automatically." />
+          : !latestAttendance.data?.items.length ? <EmptyState title="No attendance on this date" description="The latest accepted punch appears here automatically." />
           : (() => {
             const log = latestAttendance.data.items[0];
             return (
@@ -128,47 +156,6 @@ export function DashboardPage() {
           })()}
       </Card>
 
-      <section className="grid gap-4 xl:grid-cols-[1.4fr_.9fr]">
-        <Card>
-          <SectionTitle title="Attendance trend · last 7 days" action={<Link to="/reports" className="text-xs font-semibold text-accent">Reports</Link>} />
-          {attendance.isLoading ? <div className="p-4"><Skeleton rows={4} /></div>
-            : attendance.isError ? <div className="p-4"><ErrorState message={getErrorMessage(attendance.error)} onRetry={() => void attendance.refetch()} /></div>
-            : <div className="p-4">
-              <div className="flex h-40 items-stretch gap-2">
-                {trendRows.map((day) => (
-                  <div key={day.date} className="flex flex-1 flex-col items-center gap-1">
-                    <div className="flex w-full flex-1 flex-col justify-end gap-0.5" title={`${day.date}: ${day.present} present, ${day.absent} absent, ${day.late} late`}>
-                      <div className="w-full rounded-t bg-emerald-400" style={{ height: `${(day.present / maxTrend) * 100}%` }} />
-                      <div className="w-full bg-amber-300" style={{ height: `${(day.late / maxTrend) * 100}%` }} />
-                      <div className="w-full bg-slate-200" style={{ height: `${(day.absent / maxTrend) * 100}%` }} />
-                    </div>
-                    <span className="text-[10px] text-slate-500">{day.date.slice(5)}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-3 flex flex-wrap gap-3 text-xs text-slate-500">
-                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-400" />Present</span>
-                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-300" />Late</span>
-                <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-200" />Absent</span>
-              </div>
-            </div>}
-        </Card>
-        <Card>
-          <SectionTitle title="Department attendance" />
-          {loading ? <Skeleton rows={4} /> : byDepartment.length === 0 ? <EmptyState title="No attendance rows today" description="Rows appear once employees have a shift and punches are processed." /> : (
-            <ul className="divide-y divide-line">
-              {byDepartment.map(([name, value]) => (
-                <li key={name} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
-                  <span className="truncate text-slate-700">{name}</span>
-                  <span className="flex items-center gap-2 text-slate-500"><span className="font-semibold text-ink">{value.present}/{value.total}</span>
-                    <span className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-100"><span className="block h-full bg-accent" style={{ width: `${(value.present / Math.max(1, value.total)) * 100}%` }} /></span></span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
-      </section>
-
       <section className="grid gap-4 xl:grid-cols-2">
         <Card>
           <SectionTitle title="Recent access events" action={<Link to="/live" className="text-xs font-semibold text-accent">Live monitor</Link>} />
@@ -188,7 +175,7 @@ export function DashboardPage() {
         </Card>
         <Card>
           <SectionTitle title="Recent punches" action={<Link to="/attendance" className="text-xs font-semibold text-accent">Attendance</Link>} />
-          <RecentPunches onPreview={setPreviewLog} />
+          <RecentPunches date={selectedDate} onPreview={setPreviewLog} canSeeSnapshots={['admin', 'hr'].includes(role)} />
         </Card>
       </section>
 
@@ -227,33 +214,39 @@ export function DashboardPage() {
         </Card>
       </section>
 
+      <Card>
+        <SectionTitle title="Recent notifications" action={<span className="text-xs text-slate-500">Latest system and device alerts</span>} />
+        {notifications.isLoading ? <Skeleton rows={3} /> : notifications.isError ? <ErrorState message={getErrorMessage(notifications.error)} /> : !notifications.data?.items.length ? <EmptyState title="No recent notifications" /> : <ul className="divide-y divide-line">{notifications.data.items.map(item => <li key={item.id} className="flex items-start gap-3 p-4"><StatusBadge status={item.severity === 'critical' ? 'error' : item.severity === 'warning' ? 'warning' : 'info'} label={item.severity} /><div className="min-w-0 flex-1"><p className="font-medium text-ink">{item.title}</p><p className="break-words text-xs text-slate-500">{item.message}</p></div><time className="shrink-0 text-xs text-slate-500">{formatTime(item.createdAt)}</time></li>)}</ul>}
+      </Card>
       <Card className="p-4">
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-500">
           <span className="font-semibold text-slate-700">Quick actions</span>
           <Link to="/attendance" className="hover:text-accent">Recompute attendance</Link>
-          <Link to="/devices" className="hover:text-accent">Sync a device</Link>
+          {canSeeDevices && <Link to="/device-control" className="hover:text-accent">Sync a device</Link>}
           <Link to="/alarms" className="hover:text-accent">Resolve alarms</Link>
           <Link to="/reports" className="hover:text-accent">Export reports</Link>
-          <span className="ml-auto flex items-center gap-1"><ArrowDownRight size={13} />Timezone comes from server settings, not the browser.</span>
+          <span className="ml-auto flex items-center gap-1"><ArrowDownRight size={13} />Attendance calculations follow installation settings.</span>
         </div>
       </Card>
 
-      <Modal open={Boolean(previewLog)} onClose={() => setPreviewLog(null)} title="Attendance photo preview" wide>
-        {previewLog && (
+      <Modal open={Boolean(shownLog || linkedId)} onClose={() => { setPreviewLog(null); setParams({}); }} title="Attendance photo preview" wide>
+        {linkedId && !shownLog && (linked.isLoading ? <Skeleton rows={2} /> : <ErrorState message="Attendance record is unavailable." />)}
+        {shownLog && (
           <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-start">
-            <div className="flex min-h-56 items-center justify-center rounded-xl bg-slate-100 p-3">
-              {previewLog.employeeHasPhoto && previewLog.employeePhotoUrl
-                ? <ProtectedImage src={previewLog.employeePhotoUrl} alt={previewLog.employeeName ?? 'Employee'} className="max-h-80 w-full rounded-lg object-contain" />
-                : <EmployeeAvatar name={previewLog.employeeName} code={previewLog.employeeCode} className="h-32 w-32 text-3xl" />}
+            <div className="space-y-3 rounded-xl bg-slate-100 p-3"><p className="text-xs font-semibold">Employee profile photo</p>
+              {shownLog.employeeHasPhoto && shownLog.employeePhotoUrl
+                ? <ProtectedImage src={shownLog.employeePhotoUrl} alt={shownLog.employeeName ?? 'Employee'} className="max-h-80 w-full rounded-lg object-contain" />
+                : <EmployeeAvatar name={shownLog.employeeName} code={shownLog.employeeCode} className="h-32 w-32 text-3xl" />}
+            {shownLog.snapshotUrl && ['admin','hr'].includes(role) && <div><p className="text-xs font-semibold">Device-captured event snapshot</p><ProtectedImage src={shownLog.snapshotUrl} alt="Device-captured event snapshot" className="max-h-80 w-full rounded-lg object-contain" /></div>}
             </div>
             <dl className="space-y-2 text-sm">
-              <div><dt className="text-xs text-slate-500">Employee</dt><dd className="font-medium text-ink">{previewLog.employeeName ?? 'Unmatched employee'}</dd></div>
-              <div><dt className="text-xs text-slate-500">Employee code</dt><dd className="font-medium text-ink">{previewLog.employeeCode ?? '—'}</dd></div>
-              <div><dt className="text-xs text-slate-500">Attendance time</dt><dd className="font-medium text-ink">{formatDateTime(previewLog.punchTime)}</dd></div>
-              <div><dt className="text-xs text-slate-500">Device</dt><dd className="font-medium text-ink">{previewLog.deviceName ?? 'Unknown device'}</dd></div>
-              <div><dt className="text-xs text-slate-500">Verification method</dt><dd className="font-medium text-ink">{verificationLabel(previewLog.verificationType)}</dd></div>
+              <div><dt className="text-xs text-slate-500">Employee</dt><dd className="font-medium text-ink">{shownLog.employeeName ?? 'Unmatched employee'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Employee code</dt><dd className="font-medium text-ink">{shownLog.employeeCode ?? '—'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Attendance time</dt><dd className="font-medium text-ink">{formatDateTime(shownLog.punchTime)}</dd></div>
+              <div><dt className="text-xs text-slate-500">Device</dt><dd className="font-medium text-ink">{shownLog.deviceName ?? 'Unknown device'}</dd></div>
+              <div><dt className="text-xs text-slate-500">Verification method</dt><dd className="font-medium text-ink">{verificationLabel(shownLog.verificationType)}</dd></div>
               <div><dt className="text-xs text-slate-500">Image source</dt><dd className="font-medium text-ink">Employee profile photo</dd></div>
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">No verified machine-captured attendance snapshot is available for this record. This is the employee profile photo, not a device snapshot.</p>
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{shownLog.snapshotUrl ? "Device snapshot is separate from the profile image; physical device compatibility may vary." : "No device-captured image is available. The profile photo is not event evidence."}</p>
             </dl>
           </div>
         )}
@@ -272,15 +265,14 @@ function directionLabel(value: string): string {
   return labels[value?.toLowerCase()] ?? value ?? 'Unclassified';
 }
 
-function RecentPunches({ onPreview }: { onPreview: (log: AttendanceLog) => void }) {
-  const today = localDate();
+function RecentPunches({ date: today, onPreview, canSeeSnapshots }: { date: string; onPreview: (log: AttendanceLog) => void; canSeeSnapshots: boolean }) {
   const query = useQuery({
     queryKey: ['dash', 'punches', today],
     queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { date: today, page: 1, pageSize: 6 } })).data
   });
   if (query.isLoading) return <Skeleton rows={4} />;
   if (query.isError) return <div className="p-4"><ErrorState message={getErrorMessage(query.error)} /></div>;
-  if (!query.data?.items.length) return <EmptyState title="No punches recorded today" description="Ingestion appears once a device reports attendance." />;
+  if (!query.data?.items.length) return <EmptyState title="No punches recorded on this date" description="Ingestion appears once a device reports attendance." />;
   return (
     <ul className="divide-y divide-line">
       {query.data.items.map((log) => (
@@ -292,6 +284,7 @@ function RecentPunches({ onPreview }: { onPreview: (log: AttendanceLog) => void 
               {log.attendanceStatus ? ` · ${statusLabel(log.attendanceStatus)}` : ''}</p>
             <p className="truncate text-xs text-slate-500">{formatDateTime(log.punchTime)} · {verificationLabel(log.verificationType)} · {log.deviceName ?? 'Unknown device'}</p></div>
           <div className="flex shrink-0 flex-col items-end gap-1">
+            {canSeeSnapshots && log.snapshotUrl && <button className="text-xs font-semibold text-accent" onClick={() => onPreview(log)}>Event snapshot</button>}
             <StatusBadge status={log.direction} label={directionLabel(log.direction)} />
             <StatusBadge status={log.isProcessed ? 'processed' : 'pending'} label={log.isProcessed ? 'Processed' : 'Pending'} />
           </div>

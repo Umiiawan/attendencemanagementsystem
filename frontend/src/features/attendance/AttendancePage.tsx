@@ -15,7 +15,7 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Modal } from '../../components/ui/Modal';
 import { EmployeePicker } from '../../components/ui/EmployeePicker';
-import { EmployeeAvatar } from '../../components/ui/EmployeeAvatar';
+import { EmployeeAvatar, ProtectedImage } from '../../components/ui/EmployeeAvatar';
 import { DataTable, Pagination, Toolbar, type Column } from '../../components/ui/DataTable';
 import { Drawer } from '../../components/ui/Drawer';
 import { EmptyState, ErrorState, Skeleton } from '../../components/ui/primitives';
@@ -27,7 +27,6 @@ type TabId = 'daily' | 'monthly' | 'quarantine';
 
 export function AttendancePage() {
   const admin = useAuthStore((state) => state.hasRole('admin'));
-  const hr = useAuthStore((state) => state.hasRole('admin', 'hr'));
   const [tab, setTab] = useState<TabId>('daily');
   return (
     <div className="space-y-5">
@@ -35,7 +34,7 @@ export function AttendancePage() {
       <Tabs items={[{ id: 'daily', label: 'Daily' }, { id: 'monthly', label: 'Monthly' }, { id: 'quarantine', label: 'Quarantine' }]} active={tab} onChange={(id) => setTab(id as TabId)} />
       {tab === 'daily' && <DailyView admin={admin} />}
       {tab === 'monthly' && <MonthlyView admin={admin} />}
-      {tab === 'quarantine' && <QuarantineView canReprocess={admin || hr} admin={admin} />}
+      {tab === 'quarantine' && <QuarantineView canReprocess={admin} admin={admin} />}
     </div>
   );
 }
@@ -58,13 +57,13 @@ function DailyView({ admin }: { admin: boolean }) {
   const [selected, setSelected] = useState<AttendanceDaily | null>(null);
   const [recomputing, setRecomputing] = useState(false);
   const lookups = useLookups();
-  const attendance = useDailyAttendance(date, dept, status, page);
+  const attendance = useDailyAttendance(date, dept, status, page, employeeId);
   const recompute = useRecompute();
 
   const columns: Column<AttendanceDaily>[] = [
     { key: 'employee', header: 'Employee', render: (row) => <button className="text-left flex items-center gap-2" onClick={() => setSelected(row)}>
-      <EmployeeAvatar name={row.employeeName} code={row.employeeCode} photoUrl={row.employeeHasPhoto ? row.employeePhotoUrl : null} className="h-6 w-6 text-xs" />
-      <span className="block font-medium text-ink hover:text-accent">{row.employeeName}</span><span className="text-xs text-slate-500">{row.employeeCode}</span></button> },
+      <EmployeeAvatar name={row.employeeName} code={row.employeeCode} photoUrl={row.employeeHasPhoto ? row.employeePhotoUrl : null} className="h-9 w-9 shrink-0 text-xs" />
+      <span className="min-w-0"><span className="block font-medium text-ink hover:text-accent">{row.employeeName}</span><span className="block text-xs text-slate-500">{row.employeeCode}</span></span></button> },
     { key: 'department', header: 'Department', render: (row) => row.department ?? '—' },
     { key: 'in', header: 'First in', render: (row) => row.firstIn ? formatDateTime(row.firstIn).split(', ').pop() : '—' },
     { key: 'out', header: 'Last out', render: (row) => row.lastOut ? formatDateTime(row.lastOut).split(', ').pop() : '—' },
@@ -85,7 +84,7 @@ function DailyView({ admin }: { admin: boolean }) {
         <div className="min-w-36"><Select label="Status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}>
           <option value="">All statuses</option>{['present', 'late', 'absent', 'incomplete', 'half_day', 'holiday'].map((value) => <option key={value} value={value}>{statusLabel(value)}</option>)}
         </Select></div>
-        <div className="min-w-44"><Select label="Employee" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
+        <div className="min-w-44"><Select label="Employee" value={employeeId} onChange={(event) => { setEmployeeId(event.target.value); setPage(1); }}>
           <option value="">All employees</option>{lookups.employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName}</option>)}
         </Select></div>
         {admin && <Button variant="secondary" onClick={() => setRecomputing(true)}><RefreshCw size={15} />Recompute</Button>}
@@ -112,8 +111,10 @@ function DailyView({ admin }: { admin: boolean }) {
 
 function DayDrawer({ row, date, onClose }: { row: AttendanceDaily | null; date: string; onClose: () => void }) {
   const detail = useAttendanceDetail(row?.employeeId ?? null, date);
+  const canSeeSnapshots = useAuthStore(state => state.hasRole("admin", "hr"));
+  const [snapshot, setSnapshot] = useState<string | null>(null);
   return (
-    <Drawer open={Boolean(row)} title={row?.employeeName ?? 'Attendance detail'} subtitle={date} onClose={onClose}>
+    <Drawer open={Boolean(row)} title={row?.employeeName ?? 'Attendance detail'} subtitle={date} onClose={() => { setSnapshot(null); onClose(); }}>
       {detail.isLoading ? <Skeleton rows={5} /> : detail.isError ? <ErrorState message={getErrorMessage(detail.error)} /> : detail.data && (
         <div className="space-y-5">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -134,9 +135,10 @@ function DayDrawer({ row, date, onClose }: { row: AttendanceDaily | null; date: 
           <section><h3 className="text-sm font-semibold text-ink">Raw punches</h3>
             {detail.data.logs.length === 0 ? <p className="mt-2 text-sm text-slate-500">No raw punches for this day.</p>
               : <ul className="mt-2 divide-y divide-line rounded-xl border border-line text-sm">{detail.data.logs.map((log) => (
-                <li key={log.id} className="flex items-center justify-between px-3 py-2"><span>{formatDateTime(log.punchTime)} · {log.direction}</span><StatusBadge status={log.isProcessed ? 'processed' : 'pending'} /></li>
+                <li key={log.id} className="flex items-center justify-between px-3 py-2"><span>{formatDateTime(log.punchTime)} · {log.direction}</span>{canSeeSnapshots && log.snapshotUrl && <button className="text-xs font-semibold text-accent" onClick={() => setSnapshot(log.snapshotUrl ?? null)}>Event snapshot</button>}<StatusBadge status={log.isProcessed ? 'processed' : 'pending'} /></li>
               ))}</ul>}
           </section>
+          <Modal open={Boolean(snapshot)} title="Device-captured event snapshot" onClose={() => setSnapshot(null)}>{snapshot && <ProtectedImage src={snapshot} alt="Device-captured event snapshot" className="max-h-[60vh] w-full object-contain" />}</Modal>
         </div>
       )}
     </Drawer>
@@ -199,7 +201,7 @@ function MonthlyView({ admin }: { admin: boolean }) {
         rows={monthly.data?.rows ?? []} rowKey={(row) => row.employeeId}
         columns={[
           { key: 'employee', header: 'Employee', render: (row) => <button className="text-left" onClick={() => setSelected({ id: row.employeeId, name: row.employeeName })}>
-            <span className="block font-medium text-ink hover:text-accent">{row.employeeName}</span><span className="text-xs text-slate-500">{row.employeeCode}</span></button> },
+            <span className="min-w-0"><span className="block font-medium text-ink hover:text-accent">{row.employeeName}</span><span className="block text-xs text-slate-500">{row.employeeCode}</span></span></button> },
           { key: 'dept', header: 'Department', render: (row) => row.department ?? '—' },
           { key: 'days', header: 'Recorded', render: (row) => row.recordedDays },
           { key: 'present', header: 'Present', render: (row) => `${row.presentDays} (${row.halfDayDays} half)` },
@@ -295,7 +297,7 @@ function QuarantineView({ canReprocess, admin }: { canReprocess: boolean; admin:
     <div className="space-y-4">
       <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
         <div><p className="text-sm font-semibold text-ink">{total} unmatched event(s)</p>
-          <p className="text-xs text-slate-500">Events are preserved as evidence. Register the employee code, then reprocess to map them.</p></div>
+          <p className="text-xs text-slate-500">Events are preserved as evidence. Confirm the exact device user ID and employee mapping, then reprocess.</p></div>
         {canReprocess && <Button onClick={() => setConfirming(true)} disabled={total === 0}><RefreshCw size={15} />Reprocess quarantine</Button>}
       </Card>
       <DataTable columns={columns} rows={rows} rowKey={(row) => row.id} loading={quarantine.isLoading} minWidth={760}
@@ -305,7 +307,7 @@ function QuarantineView({ canReprocess, admin }: { canReprocess: boolean; admin:
       {!admin && <p className="text-xs text-slate-500">Reprocessing requires an administrator; HR can review the list.</p>}
       <Card className="p-4 text-xs text-slate-600">
         <p className="flex items-center gap-2 font-semibold text-slate-700"><ShieldAlert size={14} />What reprocessing does</p>
-        <p className="mt-1">Every unresolved event whose badge code now matches an active employee is inserted into the attendance log with its original timestamp and payload, then the affected days are recomputed. Unmatched events stay in quarantine.</p>
+        <p className="mt-1">Unresolved events are checked against the exact per-device identity mapping or an unambiguous active employee code. Successfully matched records are imported once, and the affected days are recomputed. Conflicts stay in quarantine.</p>
       </Card>
       <Modal open={Boolean(mapping)} onClose={() => { setMapping(null); setMapEmployee([]); }} title="Map unmatched device event" wide>
         <div className="space-y-4">

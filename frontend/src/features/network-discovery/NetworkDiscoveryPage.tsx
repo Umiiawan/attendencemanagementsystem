@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { RefreshCw, Radar, ShieldCheck } from 'lucide-react';
-import { getErrorMessage } from '../../lib/api';
+import { api, getErrorMessage } from '../../lib/api';
 import { useAuthStore } from '../../lib/auth';
 import { formatDateTime } from '../../lib/format';
 import { useToast } from '../../components/ui/Toast';
@@ -10,13 +10,14 @@ import { Card } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { Checkbox } from '../../components/ui/forms';
+import { Modal } from '../../components/ui/Modal';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { EmptyState, ErrorState, SectionTitle, Skeleton } from '../../components/ui/primitives';
 import {
   useNetworkInterfaces, useScanStatus, useScanResults, useStartScan, useCancelScan,
-  useDiscoverySettings, useSaveDiscoverySettings, useDiagnose
+  useDiscoverySettings, useSaveDiscoverySettings, useDiagnose, useIdentify, useAuthenticate
 } from './hooks/useNetworkDiscovery';
-import type { DiagnosisResult, DiscoverySettings, NetworkCandidate } from './types';
+import type { AuthenticationOutcome, DiagnosisResult, DeviceFingerprint, DiscoverySettings, NetworkCandidate } from './types';
 
 const defaultSettings: Omit<DiscoverySettings, 'updatedAt' | 'lastCompletedScanAt' | 'lastScanState' | 'lastScanResultCount'> = {
   autoDiscoveryEnabled: true, scanOnStartup: true, scanOnNetworkChanges: true,
@@ -39,6 +40,64 @@ function reachabilityBadge(reachability: string) {
   return <StatusBadge status="unknown" label="Unknown" />;
 }
 
+function exportFingerprint(candidate: NetworkCandidate, fingerprint: DeviceFingerprint) {
+  // Sanitized, local-only export. No credentials, auth headers, employee data or biometric templates.
+  const sanitized = {
+    address: fingerprint.address,
+    interfaceId: fingerprint.interfaceId,
+    state: fingerprint.state,
+    confidence: fingerprint.confidence,
+    manufacturer: fingerprint.manufacturer,
+    manufacturerHint: fingerprint.manufacturerHint,
+    model: fingerprint.model,
+    serialNumber: fingerprint.serialNumber,
+    firmwareVersion: fingerprint.firmwareVersion,
+    macAddress: fingerprint.macAddress,
+    detectedProtocols: fingerprint.detectedProtocols,
+    evidence: fingerprint.evidence.map((item) => ({ key: item.key, source: item.source, kind: item.kind, value: item.value, observedAt: item.observedAt })),
+    capabilities: fingerprint.capabilities,
+    authenticationRequirement: fingerprint.authenticationRequirement,
+    suggestedAction: fingerprint.suggestedAction,
+    identifiedAt: fingerprint.identifiedAt,
+  };
+  const blob = new Blob([JSON.stringify({
+    exportedAt: new Date().toISOString(),
+    candidate: {
+      address: candidate.address,
+      macAddress: candidate.macAddress,
+      openPorts: candidate.observedOpenPorts,
+      subnet: candidate.subnet,
+      interfaceName: candidate.interface?.name ?? null,
+    },
+    fingerprint: sanitized,
+  }, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `device-diagnostics-${candidate.address}.json`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+function identificationBadge(state: string) {
+  switch (state) {
+    case 'CompatibleAttendanceDevice': return <StatusBadge status="online" label="Protocol verified (attendance adapter supported)" />;
+    case 'ProtocolVerified': return <StatusBadge status="online" label="Protocol verified" />;
+    case 'AuthenticationRequired': return <StatusBadge status="warning" label="Authentication required" />;
+    case 'AuthenticationFailed': return <StatusBadge status="offline" label="Authentication failed" />;
+    case 'PossibleBiometricDevice': return <StatusBadge status="warning" label="Possible biometric" />;
+    case 'ProtocolSuspected': return <StatusBadge status="pending" label="Protocol suspected" />;
+    case 'ManufacturerSuspected': return <StatusBadge status="pending" label="Manufacturer hint" />;
+    case 'UnsupportedProtocol': return <StatusBadge status="error" label="Unsupported protocol" />;
+    case 'UnreachableDevice': return <StatusBadge status="offline" label="Unreachable" />;
+    case 'IdentificationInconclusive': return <StatusBadge status="unknown" label="Inconclusive" />;
+    case 'IdentificationPending': return <StatusBadge status="pending" label="Identification pending" />;
+    default: return <StatusBadge status="unknown" label="Network candidate" />;
+  }
+}
+
 export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean }) {
   const admin = useAuthStore((s) => s.hasRole('admin'));
   const toast = useToast();
@@ -50,24 +109,27 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
   const startScan = useStartScan();
   const cancelScan = useCancelScan();
   const diagnose = useDiagnose();
-  const [form, setForm] = useState(defaultSettings);
+  const identify = useIdentify();
+  const authenticate = useAuthenticate();
+  const [draft, setForm] = useState<typeof defaultSettings | null>(null);
+  const form = draft ?? settings.data ?? defaultSettings;
   const [deviceAddr, setDeviceAddr] = useState('');
   const [diagnosis, setDiagnosis] = useState<DiagnosisResult | null>(null);
   const [verifyingAddress, setVerifyingAddress] = useState<string | null>(null);
   const [candidateDiagnoses, setCandidateDiagnoses] = useState<Record<string, DiagnosisResult>>({});
+  const [identifyingAddress, setIdentifyingAddress] = useState<string | null>(null);
+  const [fingerprints, setFingerprints] = useState<Record<string, DeviceFingerprint>>({});
+  const [authTarget, setAuthTarget] = useState<{ candidate: NetworkCandidate; protocol: string; port?: number | null } | null>(null);
+  const [authUsername, setAuthUsername] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authKey, setAuthKey] = useState('');
+  const [authOutcome, setAuthOutcome] = useState<AuthenticationOutcome | null>(null);
+  const [registerTarget, setRegisterTarget] = useState<{ candidate: NetworkCandidate; protocol: string; port?: number | null; model: string; username: string; password: string; communicationKey: string } | null>(null);
+  const [registerName, setRegisterName] = useState('');
+  const [registerTimeZone, setRegisterTimeZone] = useState('Asia/Karachi');
+  const [registrationApproved, setRegistrationApproved] = useState(false);
+  const [registering, setRegistering] = useState(false);
   const [filter, setFilter] = useState<'all' | 'biometric' | 'registered' | 'unreachable'>('all');
-
-  useEffect(() => {
-    if (!settings.data) return;
-    setForm({
-      autoDiscoveryEnabled: settings.data.autoDiscoveryEnabled,
-      scanOnStartup: settings.data.scanOnStartup,
-      scanOnNetworkChanges: settings.data.scanOnNetworkChanges,
-      periodicDiscoveryEnabled: settings.data.periodicDiscoveryEnabled,
-      periodicIntervalSeconds: settings.data.periodicIntervalSeconds,
-      authorizedInterfaceIds: settings.data.authorizedInterfaceIds
-    });
-  }, [settings.data]);
 
   const selected = new Set(form.authorizedInterfaceIds);
   const toggleInterface = (id: string) => {
@@ -94,6 +156,7 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
     }
     try {
       await saveSettings.mutateAsync(form);
+      setForm(null);
       toast('Discovery settings saved');
     } catch (error) {
       toast(getErrorMessage(error), 'error');
@@ -102,6 +165,10 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
 
   function scan() {
     if (!selectedLive.length) { toast('Select at least one authorized interface before scanning.', 'error'); return; }
+    if (draft || !settings.data || selectedLive.some(ni => !settings.data.authorizedInterfaceIds.includes(ni.id))) {
+      toast('Save discovery settings to authorize the selected interfaces before scanning.', 'error');
+      return;
+    }
     startScan.mutate(selectedLive.map((ni) => ni.id), { onError: (err) => toast(getErrorMessage(err), 'error') });
   }
 
@@ -122,6 +189,92 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
       toast(getErrorMessage(error), 'error');
     } finally {
       setVerifyingAddress(null);
+    }
+  }
+
+  async function identifyCandidate(candidate: NetworkCandidate) {
+    if (!candidate.interface?.id) { toast('This candidate has no interface to identify against.', 'error'); return; }
+    if (!candidate.observedOpenPorts?.length) { toast('No observed open ports to identify this candidate.', 'error'); return; }
+    setIdentifyingAddress(candidate.address);
+    try {
+      const result = await identify.mutateAsync({
+        address: candidate.address,
+        interfaceId: candidate.interface.id,
+        observedOpenPorts: candidate.observedOpenPorts,
+        macAddress: candidate.macAddress,
+      });
+      setFingerprints((prev) => ({ ...prev, [candidate.address]: result }));
+    } catch (error) {
+      toast(getErrorMessage(error), 'error');
+    } finally {
+      setIdentifyingAddress(null);
+    }
+  }
+
+  function openAuthenticate(candidate: NetworkCandidate, protocol: string, port?: number | null) {
+    setAuthUsername(''); setAuthPassword(''); setAuthKey(''); setAuthOutcome(null);
+    setAuthTarget({ candidate, protocol, port });
+  }
+
+  function closeAuthenticate() {
+    if (authenticate.isPending) return;
+    setAuthTarget(null);
+    setAuthUsername(''); setAuthPassword(''); setAuthKey('');
+    setAuthOutcome(null);
+  }
+
+  async function submitAuthenticate() {
+    if (!authTarget || authenticate.isPending) return;
+    setAuthOutcome(null);
+    try {
+      const outcome = await authenticate.mutateAsync({
+        address: authTarget.candidate.address,
+        interfaceId: authTarget.candidate.interface.id,
+        protocol: authTarget.protocol, port: authTarget.port,
+        username: authTarget.protocol.startsWith('zkteco') ? null : authUsername,
+        password: authTarget.protocol.startsWith('zkteco') ? null : authPassword,
+        communicationKey: authTarget.protocol.startsWith('zkteco') ? authKey : null,
+      });
+      setAuthOutcome(outcome);
+      toast(outcome.succeeded ? 'Authentication verified (read-only)' : outcome.errorMessage ?? 'Authentication failed',
+        outcome.succeeded ? 'success' : 'error');
+    } catch (error) {
+      toast(getErrorMessage(error), 'error');
+    }
+  }
+
+  function openVerifiedRegistration(candidate: NetworkCandidate, protocol: string, model = '', useAuth = false, port?: number | null) {
+    setRegisterTarget({ candidate, protocol, model, port,
+      username: useAuth ? authUsername : '', password: useAuth ? authPassword : '',
+      communicationKey: useAuth ? authKey : '' });
+    setRegisterName(model || `Attendance device ${candidate.address}`);
+    setRegistrationApproved(false);
+    setRegisterTimeZone('Asia/Karachi');
+    if (useAuth) closeAuthenticate();
+  }
+
+  async function registerVerified() {
+    if (!registerTarget || !registrationApproved) return;
+    const { candidate, protocol, model, username, password, communicationKey, port } = registerTarget;
+    setRegistering(true);
+    try {
+      await api.post('/devices/discovery/register-verified', {
+        address: candidate.address, interfaceId: candidate.interface.id, protocol, port, approved: true,
+        device: {
+          name: registerName.trim(), brand: protocol === 'zkteco' ? 'zkteco' : protocol === 'dahua-cgi' ? 'dahua' : protocol === 'anviz-local' || protocol === 'suprema-biostar2' ? protocol : 'hikvision', model: model || null,
+          ipAddress: candidate.address, port: port ?? candidate.observedOpenPorts.find((p) =>
+            protocol === 'zkteco' ? p === 4370 : protocol === 'anviz-local' ? p === 5011 : [80, 443, 8000, 8080].includes(p)),
+          protocol: protocol === 'zkteco' ? 'tcp' : ['anviz-local','suprema-biostar2'].includes(protocol) ? 'https' : 'http', timeZone: registerTimeZone.trim(),
+          isEnabled: protocol !== 'zkteco',
+          credentials: username || password || communicationKey ? { username, password, communicationKey } : null
+        }
+      });
+      setRegisterTarget(null);
+      toast(['dahua-cgi','suprema-biostar2'].includes(protocol) ? 'Access controller registered. Access-event synchronization remains unverified.' : 'Device registered. Attendance retrieval remains unverified until synchronization succeeds.');
+    } catch (error) {
+      toast(getErrorMessage(error), 'error');
+    } finally {
+      setRegistering(false);
     }
   }
 
@@ -155,18 +308,18 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
                   <StatusBadge status="info" label={settings.data?.lastCompletedScanAt ? `Last completed ${formatDateTime(settings.data.lastCompletedScanAt)}` : 'No completed scan yet'} />
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <Checkbox label="Enable automatic discovery" checked={form.autoDiscoveryEnabled} onChange={(value) => setForm({ ...form, autoDiscoveryEnabled: value })} disabled={!admin} />
-                  <Checkbox label="Scan on application startup" checked={form.scanOnStartup} onChange={(value) => setForm({ ...form, scanOnStartup: value })} disabled={!admin || !form.autoDiscoveryEnabled} />
-                  <Checkbox label="Scan after network changes" checked={form.scanOnNetworkChanges} onChange={(value) => setForm({ ...form, scanOnNetworkChanges: value })} disabled={!admin || !form.autoDiscoveryEnabled} />
-                  <Checkbox label="Enable periodic discovery" checked={form.periodicDiscoveryEnabled} onChange={(value) => setForm({ ...form, periodicDiscoveryEnabled: value })} disabled={!admin || !form.autoDiscoveryEnabled} />
+                  <Checkbox label="Enable automatic discovery" checked={form.autoDiscoveryEnabled} onChange={(value) => setForm({ ...form, autoDiscoveryEnabled: value })} disabled={!admin || saveSettings.isPending || !settings.data} />
+                  <Checkbox label="Scan on application startup" checked={form.scanOnStartup} onChange={(value) => setForm({ ...form, scanOnStartup: value })} disabled={!admin || saveSettings.isPending || !settings.data || !form.autoDiscoveryEnabled} />
+                  <Checkbox label="Scan after network changes" checked={form.scanOnNetworkChanges} onChange={(value) => setForm({ ...form, scanOnNetworkChanges: value })} disabled={!admin || saveSettings.isPending || !settings.data || !form.autoDiscoveryEnabled} />
+                  <Checkbox label="Enable periodic discovery" checked={form.periodicDiscoveryEnabled} onChange={(value) => setForm({ ...form, periodicDiscoveryEnabled: value })} disabled={!admin || saveSettings.isPending || !settings.data || !form.autoDiscoveryEnabled} />
                 </div>
                 <Input label="Periodic interval (seconds)" type="number" min={10} max={3600} value={form.periodicIntervalSeconds}
-                  onChange={(event) => setForm({ ...form, periodicIntervalSeconds: Number(event.target.value) })} disabled={!admin || !form.periodicDiscoveryEnabled}
+                  onChange={(event) => setForm({ ...form, periodicIntervalSeconds: Number(event.target.value) })} disabled={!admin || saveSettings.isPending || !settings.data || !form.periodicDiscoveryEnabled}
                   hint="Safe bounds: 10–3600 seconds. Network-change scans are debounced by 3 seconds." />
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                   Automatic discovery only scans interfaces selected below. All local scanning is bounded to at most 256 unique targets and 16 concurrent probes per scan. Manual scans use the same coordinator and never overlap an active scan.
                 </div>
-                <div className="flex justify-end"><Button onClick={() => void save()} loading={saveSettings.isPending} disabled={!admin}>Save discovery settings</Button></div>
+                <div className="flex justify-end"><Button onClick={() => void save()} loading={saveSettings.isPending} disabled={!admin || saveSettings.isPending || !settings.data}>Save discovery settings</Button></div>
               </div>
             )}
         </Card>
@@ -180,7 +333,7 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
               <div className="space-y-2 p-4">
                 {interfaces.data.map((ni) => (
                   <div key={ni.id} className="flex items-center gap-3 rounded-xl border border-line p-3">
-                    <Checkbox label={ni.name} checked={selected.has(ni.id)} onChange={() => toggleInterface(ni.id)} disabled={!admin} />
+                    <Checkbox label={ni.name} checked={selected.has(ni.id)} onChange={() => toggleInterface(ni.id)} disabled={!admin || saveSettings.isPending || !settings.data} />
                     <span className="ml-auto text-xs text-slate-500">{ni.ipv4Addresses.length ? ni.ipv4Addresses.join(', ') : 'No IPv4'} · {ni.status}</span>
                   </div>
                 ))}
@@ -194,9 +347,9 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
         <SectionTitle title="Discovery scan" action={<span className="text-xs text-slate-500">{isScanning ? 'Scanning is in progress' : `${candidates.length} candidate(s)`}</span>} />
         <div className="space-y-4 p-4">
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={scan} disabled={!admin || isScanning || selectedLive.length === 0}><Radar size={15} />{isScanning ? 'Scanning…' : 'Scan devices'}</Button>
+            <Button onClick={scan} disabled={!admin || isScanning || startScan.isPending || saveSettings.isPending || selectedLive.length === 0 || !!draft || !settings.data}><Radar size={15} />{isScanning ? 'Scanning…' : 'Scan devices'}</Button>
             {isScanning && <Button variant="secondary" loading={cancelScan.isPending} onClick={() => cancelScan.mutate(undefined)}>Cancel scan</Button>}
-            <span className="text-xs text-slate-500">Selected interfaces: {selectedLive.length}</span>
+            <span className="text-xs text-slate-500">Selected interfaces: {selectedLive.length}{draft ? " · Unsaved — save settings before scanning" : " · Saved"}</span>
             <select
               value={filter}
               onChange={(event) => setFilter(event.target.value as typeof filter)}
@@ -216,7 +369,8 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
                 <span className="text-slate-600">Progress {status.data.progress}%</span>
                 {settings.data?.lastCompletedScanAt && <span className="text-xs text-slate-500">Last completed {formatDateTime(settings.data.lastCompletedScanAt)}</span>}
               </div>
-              {(isScanning || status.data.state === 'Completed') && <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-accent transition-all" style={{ width: `${Math.min(status.data.progress, 100)}%` }} /></div>}
+              {status.data.state === 'Incomplete' && <p role="status" className="mt-2 text-sm text-amber-700">Scan incomplete. Results are partial; some devices may not have been reached. Scan again to continue discovery.</p>}
+              {(isScanning || status.data.state === 'Completed' || status.data.state === 'Incomplete') && <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-accent transition-all" style={{ width: `${Math.min(status.data.progress, 100)}%` }} /></div>}
             </div>
           )}
           {!filteredCandidates.length ? <EmptyState title={candidates.length ? 'No candidates match this filter' : 'No discovered candidates'} description={isScanning ? 'Scan in progress…' : 'Run a scan on authorized interfaces to look for local network candidates.'} />
@@ -237,6 +391,7 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
                   <tbody>
                     {filteredCandidates.map((c: NetworkCandidate) => {
                       const result = candidateDiagnoses[c.address];
+                      const fingerprint = fingerprints[c.address];
                       return (
                         <tr key={`${c.address}:${c.port}:${c.protocol}`} className="border-b border-line/70">
                           <td className="px-2 py-2">
@@ -247,21 +402,89 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
                           <td className="px-2 py-2">{c.observedOpenPorts?.length ? c.observedOpenPorts.join(', ') : '—'}</td>
                           <td className="px-2 py-2">{reachabilityBadge(c.reachability)}</td>
                           <td className="px-2 py-2">{c.interface?.name ?? '—'}</td>
-                          <td className="px-2 py-2">{candidateBadge(c.type)}</td>
+                          <td className="px-2 py-2">{fingerprint ? identificationBadge(fingerprint.state) : candidateBadge(c.type)}</td>
                           <td className="px-2 py-2">
                             <div className="flex items-center justify-end gap-2">
+                              <Button variant="secondary" className="px-2 py-1 text-xs" title="Read-only protocol identification (ZKTeco / Hikvision)" onClick={() => identifyCandidate(c)} loading={identifyingAddress === c.address} disabled={!c.interface?.id || !c.observedOpenPorts?.length}>
+                                <Radar size={13} />{fingerprint ? 'Retry' : 'Identify'}
+                              </Button>
                               <Button variant="secondary" className="px-2 py-1 text-xs" title="Network reachability check — not protocol verification" onClick={() => verifyCandidate(c)} loading={verifyingAddress === c.address} disabled={!c.interface?.id}>
                                 <ShieldCheck size={13} />Check
                               </Button>
-                              <Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.port ?? ''}&protocol=${encodeURIComponent(c.protocol ?? '')}`} className="text-xs font-semibold text-accent" title="Manual registration — does not verify protocol compatibility">Register manually</Link>
+                              {c.observedOpenPorts?.includes(4370) && <>
+                                <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => openAuthenticate(c, 'zkteco', 4370)}>Verify TCP</Button>
+                                <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => openAuthenticate(c, 'zkteco-udp', 4370)}>Try UDP diagnostic</Button>
+                              </>}
+                              <Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.observedOpenPorts?.includes(4370) ? 4370 : c.port ?? ''}&protocol=${encodeURIComponent(c.observedOpenPorts?.includes(4370) ? 'zkteco-tcp' : c.protocol ?? '')}`} className="text-xs font-semibold text-accent" title="Manual registration — does not verify protocol compatibility">Register manually</Link>
                             </div>
+                            {identifyingAddress === c.address && (
+                              <div className="mt-1 text-left text-xs text-slate-500">Identification in progress: collecting evidence and verifying protocols…</div>
+                            )}
+                            {fingerprint && (
+                              <div className="mt-1 rounded-md border border-line bg-slate-50 p-2 text-left text-xs">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {identificationBadge(fingerprint.state)}
+                                  <span className="text-slate-500">Confidence: {fingerprint.confidence}</span>
+                                  {fingerprint.detectedProtocols.length > 0 && <span className="text-slate-500">Protocol: {fingerprint.detectedProtocols.join(', ')}</span>}
+                                  <span className="text-slate-400">Stage: {fingerprint.stage}</span>
+                                  <button type="button" className="ml-auto font-semibold text-accent" onClick={() => exportFingerprint(c, fingerprint)}>Export diagnostics</button>
+                                </div>
+                                <div className="mt-1 text-slate-600">
+                                  {fingerprint.manufacturer && <span>Manufacturer: <strong>{fingerprint.manufacturer}</strong> </span>}
+                                  {fingerprint.manufacturerHint && !fingerprint.manufacturer && <span>Manufacturer hint: {fingerprint.manufacturerHint} </span>}
+                                  {fingerprint.model && <span>Model: {fingerprint.model} </span>}
+                                  {fingerprint.firmwareVersion && <span>Firmware: {fingerprint.firmwareVersion}</span>}
+                                </div>
+                                {fingerprint.authenticationRequirement && (
+                                  <div className="mt-1 text-amber-700">
+                                    {fingerprint.authenticationRequirement}{' '}
+                                    {fingerprint.evidence.filter((item) => item.key.startsWith('authentication-required-'))
+                                      .map((item, _, options) => (
+                                        <button key={item.key} type="button" className="mr-2 font-semibold text-accent"
+                                          onClick={() => openAuthenticate(c, item.source, item.port)}>
+                                          {options.length === 1 ? 'Authenticate' : `Authenticate (${item.source})`}
+                                        </button>
+                                      ))}
+                                    {' '}|{' '}
+                                    <Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.observedOpenPorts?.includes(4370) ? 4370 : c.port ?? ''}&protocol=${encodeURIComponent(c.observedOpenPorts?.includes(4370) ? 'zkteco-tcp' : c.protocol ?? '')}`} className="font-semibold text-accent">Manual registration</Link>
+                                  </div>
+                                )}
+                                {fingerprint.state === 'ProtocolVerified' && fingerprint.detectedProtocols.length === 1 &&
+                                  (fingerprint.capabilities.includes('attendance-retrieval:adapter-supported') || fingerprint.capabilities.includes('access-event-retrieval:adapter-supported')) && (
+                                  <button type="button" className="mt-1 font-semibold text-accent"
+                                    onClick={() => openVerifiedRegistration(c, fingerprint.detectedProtocols[0], fingerprint.model ?? '', false, fingerprint.evidence.find(e => e.source === fingerprint.detectedProtocols[0] && e.kind === 'Verified')?.port)}>
+                                    Review verified registration
+                                  </button>
+                                )}
+                                {fingerprint.suggestedAction && <div className="mt-1 text-slate-500">{fingerprint.suggestedAction}</div>}
+                                <details className="mt-1">
+                                  <summary className="cursor-pointer text-slate-600">View identification evidence ({fingerprint.evidence.length})</summary>
+                                  <div className="mt-1 space-y-1">
+                                    {fingerprint.evidence.map((item) => (
+                                      <div key={item.key} className="flex flex-wrap gap-2 text-slate-500">
+                                        <span className="font-mono">{item.key}</span>
+                                        <span>source: {item.source}</span>
+                                        <span>kind: {item.kind.toLowerCase()}</span>
+                                        {item.port && <span>port: {item.port}</span>}
+                                        {item.value && <span>value: {item.value}</span>}
+                                        <span>{formatDateTime(item.observedAt)}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </details>
+                                {fingerprint.capabilities.length > 0 && (
+                                  <div className="mt-1 text-slate-500">Capabilities (adapter-supported, not physically verified): {fingerprint.capabilities.join(', ')}</div>
+                                )}
+                                <div className="mt-1 text-slate-400">Network reachability, protocol verification, authentication and attendance retrieval are separate states. Physical acceptance is still pending.</div>
+                              </div>
+                            )}
                             {result && (
                               <div className={`mt-1 rounded-md px-2 py-1 text-left text-xs ${result.status === 'OK' ? 'bg-emerald-50 text-emerald-700' : result.status === 'DifferentSubnet' ? 'bg-amber-50 text-amber-700' : 'bg-rose-50 text-rose-700'}`}>
                                 <span className="font-semibold">{result.status}:</span> {result.message}
                                 {result.recommendation && <span className="block text-slate-500">Recommended: {result.recommendation.address}/{result.recommendation.prefixLength}</span>}
                               </div>
                             )}
-                            {c.suggestedAction && !result && <div className="mt-1 text-left text-xs text-slate-500">{c.suggestedAction}</div>}
+                            {c.suggestedAction && !result && !fingerprint && <div className="mt-1 text-left text-xs text-slate-500">{c.suggestedAction}</div>}
                           </td>
                         </tr>
                       );
@@ -290,6 +513,76 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
           )}
         </div>
       </Card>
+
+      <Modal open={Boolean(authTarget)} onClose={closeAuthenticate} title="Authenticate device">
+        {authTarget && (
+          <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void submitAuthenticate(); }}>
+            <div className="rounded-xl border border-line bg-slate-50 p-3 text-sm">
+              <p className="text-slate-600">Device: <strong>{authTarget.candidate.address}</strong></p>
+              <p className="text-slate-600">Protocol: <strong>{authTarget.protocol}</strong></p>
+            </div>
+            {authTarget.protocol.startsWith('zkteco') ? (
+              <Input label="Communication key" type="password" autoComplete="off" value={authKey} disabled={authenticate.isPending}
+                onChange={(event) => { setAuthKey(event.target.value); setAuthOutcome(null); }} hint="Enter the exact configured numeric key (0 only if confirmed). No guessing. UDP is a read-only diagnostic, not attendance support." />
+            ) : (
+              <>
+                <Input label="Username" disabled={authTarget.protocol === 'anviz-local'} autoComplete="off" value={authUsername}
+                  onChange={(event) => setAuthUsername(event.target.value)} />
+                <Input label="Password" type="password" autoComplete="new-password" value={authPassword}
+                  onChange={(event) => setAuthPassword(event.target.value)} />
+              </>
+            )}
+            {authOutcome && (
+              <div className={`rounded-xl p-3 text-sm ${authOutcome.succeeded ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-800'}`}>
+                {authOutcome.succeeded ? (
+                  <>
+                    <p className="font-semibold">Protocol response verified (read-only); supplied key used only if challenged.</p>
+                    {authOutcome.metadata && (
+                      <p>{authOutcome.metadata.manufacturer ?? ''} {authOutcome.metadata.model ?? ''} {authOutcome.metadata.serialNumber ? `· ${authOutcome.metadata.serialNumber}` : ''}</p>
+                    )}
+                    {(authOutcome.attendanceCapable || authOutcome.accessEventsCapable) ? <button type="button" className="mt-1 inline-block font-semibold text-accent"
+                      onClick={() => openVerifiedRegistration(authTarget.candidate, authTarget.protocol, authOutcome.metadata?.model ?? '', true, authTarget.port)}>
+                      Review verified registration
+                    </button> : <p>Attendance retrieval is not verified or supported by this diagnostic transport.</p>}
+                  </>
+                ) : (
+                  <>
+                    <p>{authOutcome.errorMessage ?? 'Authentication failed.'}</p>
+                    {authOutcome.authenticationRequirement && <p className="mt-1">{authOutcome.authenticationRequirement}</p>}
+                  </>
+                )}
+              </div>
+            )}
+            <p className="text-xs text-slate-500">Credentials are sent only for this read-only verification and are not stored or cached. Registration uses the existing authorized device workflow.</p>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={closeAuthenticate}>Close</Button>
+              <Button type="submit" loading={authenticate.isPending}
+                disabled={authTarget.protocol.startsWith('zkteco') ? !/^\d{1,10}$/.test(authKey) : (!authPassword || (authTarget.protocol !== 'anviz-local' && !authUsername))}>
+                Verify authentication
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+      <Modal open={Boolean(registerTarget)} onClose={() => setRegisterTarget(null)} title="Review device registration">
+        {registerTarget && (
+          <div className="space-y-4 text-sm">
+            <p>Protocol <strong>{registerTarget.protocol}</strong> was verified for {registerTarget.candidate.address}. {['dahua-cgi','suprema-biostar2'].includes(registerTarget.protocol) ? 'The adapter supports access-event retrieval only; it does not produce attendance punches. Synchronization is still unverified.' : 'The adapter supports attendance retrieval; retrieval on this device is still unverified.'}</p>
+            <Input label="Device name" value={registerName} onChange={(event) => setRegisterName(event.target.value)} required />
+            {registerTarget.protocol === 'anviz-local' && <Input label="Terminal time zone" value={registerTimeZone} onChange={(event) => setRegisterTimeZone(event.target.value)} required hint="Confirm the time zone configured on the terminal before importing records." /> }
+            <label className="flex items-start gap-2 text-slate-700">
+              <input type="checkbox" checked={registrationApproved} onChange={(event) => setRegistrationApproved(event.target.checked)} />
+              <span>I approve registering this device and securely storing the supplied credentials. {registerTarget.protocol === 'zkteco' ? 'Collection stays disabled until explicitly enabled.' : 'Synchronization may begin after registration.'}</span>
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" onClick={() => setRegisterTarget(null)}>Cancel</Button>
+              <Button type="button" loading={registering} disabled={!registrationApproved || !registerName.trim() || !registerTimeZone.trim()} onClick={() => void registerVerified()}>
+                Register device
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

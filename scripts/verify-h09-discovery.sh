@@ -13,19 +13,34 @@ PASSWORD="H09Verify-$(date +%s)-Aa1!"
 VITE_CONFIG="$ROOT/frontend/.verify-h09-vite.config.mjs"
 API_PID=""
 WEB_PID=""
+VITE_CONFIG_CREATED=0
+DB_CREATED=0
+TEST_SCRIPT="${1:-h09-discovery.mjs}"
+# Deterministic scan cancellation for the discovery suite: a small test-only probe delay.
+PROBE_DELAY=""
+if [ "$TEST_SCRIPT" = "h09-discovery.mjs" ]; then PROBE_DELAY="200"; fi
+if [ "$TEST_SCRIPT" = "h09-incomplete.mjs" ]; then PROBE_DELAY="5000"; fi
 
 cleanup() {
   [ -n "$API_PID" ] && kill "$API_PID" >/dev/null 2>&1 || true
   [ -n "$WEB_PID" ] && kill "$WEB_PID" >/dev/null 2>&1 || true
-  for port in "$API_PORT" "$WEB_PORT"; do
-    pids="$(lsof -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null || true)"
-    [ -n "$pids" ] && kill $pids >/dev/null 2>&1 || true
-  done
-  rm -f "$VITE_CONFIG"
-  dropdb --if-exists "$DB" >/dev/null 2>&1 || true
+  [ "$VITE_CONFIG_CREATED" = 1 ] && rm -f "$VITE_CONFIG" || true
+  [ -f "$WORK/api.log" ] && cp "$WORK/api.log" /tmp/h09-verify-api.log 2>/dev/null || true
+  [ "$DB_CREATED" = 1 ] && dropdb --if-exists "$DB" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+
+for port in "$API_PORT" "$WEB_PORT"; do
+  if lsof -tiTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "Verification port $port is occupied; choose an unused VERIFY_*_PORT." >&2
+    exit 2
+  fi
+done
+if [ -e "$VITE_CONFIG" ]; then
+  echo "Existing verification Vite config must be preserved." >&2
+  exit 2
+fi
 
 if ! psql -d postgres -tAc "select 1 from pg_database where datname='attendance_dev'" | grep -q 1; then
   echo "attendance_dev template database is required for a reproducible browser regression." >&2
@@ -37,6 +52,7 @@ if ! command -v htpasswd >/dev/null 2>&1; then
 fi
 
 psql -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$DB\" TEMPLATE attendance_dev" >/dev/null
+DB_CREATED=1
 CONN="Host=${PGHOST};Port=${PGPORT};Database=${DB};Username=${PGUSER}"
 if [ -n "${PGPASSWORD:-}" ]; then CONN="${CONN};Password=${PGPASSWORD}"; fi
 HASH="$(htpasswd -bnBC 11 '' "$PASSWORD" | tr -d '\n' | sed 's/^://')"
@@ -58,8 +74,11 @@ ConnectionStrings__Default="$CONN" Jwt__Issuer="AttendanceSystem.H09Verify" Jwt_
 Jwt__Key="H09VerifySigningKeyWithAtLeast32BytesForHS256!!" Jwt__ExpiryMinutes="480" \
 License__HardwareId="$HWID" Cors__AllowedOrigins__0="http://127.0.0.1:${WEB_PORT}" \
 EmployeePhotoStorage__Path="$WORK/photos/employee_photos" AttendanceSnapshotStorage__Path="$WORK/photos/attendance_snapshots" \
+Security__DeviceCredentialKeyPath="$WORK/device-credentials.key" \
+ASPNETCORE_ENVIRONMENT="Testing" \
+ATTENDANCE_DISCOVERY_PROBE_DELAY_MS="$PROBE_DELAY" \
 ASPNETCORE_URLS="http://127.0.0.1:${API_PORT}" \
-  dotnet run --project "$ROOT/src/AttendanceSystem.Api" --no-build >"$WORK/api.log" 2>&1 &
+  dotnet "$ROOT/src/AttendanceSystem.Api/bin/Debug/net8.0/AttendanceSystem.Api.dll" --contentRoot "$ROOT/src/AttendanceSystem.Api" >"$WORK/api.log" 2>&1 &
 API_PID=$!
 for _ in $(seq 1 60); do
   if curl -fsS "http://127.0.0.1:${API_PORT}/health" >/dev/null 2>&1; then break; fi
@@ -67,6 +86,7 @@ for _ in $(seq 1 60); do
 done
 curl -fsS "http://127.0.0.1:${API_PORT}/health" >/dev/null
 
+VITE_CONFIG_CREATED=1
 cat > "$VITE_CONFIG" <<EOF
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -79,7 +99,7 @@ export default defineConfig({
   } }
 });
 EOF
-(cd "$ROOT/frontend" && exec npx vite --config "$VITE_CONFIG" >"$WORK/web.log" 2>&1) &
+(cd "$ROOT/frontend" && exec node node_modules/vite/bin/vite.js --config "$VITE_CONFIG" >"$WORK/web.log" 2>&1) &
 WEB_PID=$!
 for _ in $(seq 1 60); do
   if curl -fsS "http://127.0.0.1:${WEB_PORT}/" >/dev/null 2>&1; then break; fi
@@ -90,4 +110,4 @@ curl -fsS "http://127.0.0.1:${WEB_PORT}/" >/dev/null
 cd "$ROOT/frontend"
 E2E_BASE="http://127.0.0.1:${WEB_PORT}" E2E_API="http://127.0.0.1:${API_PORT}" E2E_DB_NAME="$DB" \
 E2E_ADMIN_USER="e2e-admin" E2E_ADMIN_PASSWORD="$PASSWORD" \
-  node e2e/h09-discovery.mjs
+  node "e2e/${TEST_SCRIPT}"

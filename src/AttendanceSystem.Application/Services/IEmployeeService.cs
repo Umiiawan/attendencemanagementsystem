@@ -12,7 +12,7 @@ public interface IEmployeeService
         string? status,
         Guid? accessLevelId,
         string? search,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken, string sort = "name");
 
     Task<EmployeeDto?> GetAsync(Guid id, CancellationToken cancellationToken);
     Task<Result<EmployeeDto>> CreateAsync(CreateEmployeeRequest request, CancellationToken cancellationToken);
