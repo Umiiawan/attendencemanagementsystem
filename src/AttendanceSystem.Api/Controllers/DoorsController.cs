@@ -1,6 +1,7 @@
 using AttendanceSystem.Application.DTOs.Doors;
 using AttendanceSystem.Application.Common;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -15,7 +16,7 @@ public sealed class DoorsController : ControllerBase
 
     public DoorsController(IDoorService doorService) => _doorService = doorService;
 
-    [HttpGet]
+    [HttpGet, Authorize(Policy = PermissionPolicies.DoorRead)]
     [ProducesResponseType<IReadOnlyList<DoorDto>>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> List(CancellationToken cancellationToken)
@@ -24,7 +25,7 @@ public sealed class DoorsController : ControllerBase
         return Ok(doors);
     }
 
-    [HttpGet("{id:guid}")]
+    [HttpGet("{id:guid}"), Authorize(Policy = PermissionPolicies.DoorRead)]
     [ProducesResponseType<DoorDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -118,7 +119,7 @@ public sealed class DoorsController : ControllerBase
             : DoorError(result.Error, result.ErrorCode);
     }
 
-    [HttpGet("{id:guid}/status")]
+    [HttpGet("{id:guid}/status"), Authorize(Policy = PermissionPolicies.DoorRead)]
     [ProducesResponseType<DoorStatusDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -131,7 +132,7 @@ public sealed class DoorsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/unlock")]
-    [Authorize(Policy = "AdminOrGuard")]
+    [Authorize(Policy = "AdminOnly")]
     [ProducesResponseType<DoorOperationResult>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -147,7 +148,7 @@ public sealed class DoorsController : ControllerBase
     }
 
     [HttpPost("{id:guid}/lock")]
-    [Authorize(Policy = "AdminOrGuard")]
+    [Authorize(Policy = "AdminOnly")]
     [ProducesResponseType<DoorOperationResult>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

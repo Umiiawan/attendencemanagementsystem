@@ -1,4 +1,5 @@
 using AttendanceSystem.Application.Licensing;
+using AttendanceSystem.Application.Security;
 
 namespace AttendanceSystem.Api.Middleware;
 
@@ -34,12 +35,19 @@ public sealed class LicenseGuardMiddleware
                 context.Request.Path);
 
             context.Response.StatusCode = StatusCodes.Status402PaymentRequired;
-            await context.Response.WriteAsJsonAsync(
-                new LicenseExpiredResponse(
+            var admin = UserRoleNames.IsAdmin(context.User.FindFirst("role")?.Value);
+            object body = admin
+                ? new LicenseExpiredResponse(
                     policy.Mode == LicenseMode.ClockRollback ? "CLOCK_ROLLBACK" : "LICENSE_EXPIRED",
                     "License has expired",
-                    policy.DaysRemaining),
-                cancellationToken: context.RequestAborted);
+                    policy.DaysRemaining)
+                : new Microsoft.AspNetCore.Mvc.ProblemDetails
+                {
+                    Status = StatusCodes.Status402PaymentRequired,
+                    Title = "Operation unavailable",
+                    Detail = "This operation is currently unavailable. Please contact your system administrator."
+                };
+            await context.Response.WriteAsJsonAsync(body, cancellationToken: context.RequestAborted);
             return;
         }
 
@@ -60,6 +68,7 @@ public sealed class LicenseGuardMiddleware
             IsPathOrChild(path, "/api/v1/public/license") ||
             IsPathOrChild(path, "/api/v1/public/onboarding") ||
             string.Equals(path, "/api/v1/auth/login", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(path, "/api/v1/auth/logout", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(path, "/api/v1/reports/export", StringComparison.OrdinalIgnoreCase))
         {
             return true;
@@ -81,4 +90,5 @@ public sealed class LicenseGuardMiddleware
         string Error,
         string Message,
         int DaysRemaining);
+
 }

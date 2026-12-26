@@ -15,8 +15,9 @@ export interface NotificationFilters {
   page: number; pageSize: number; severity?: string; deviceId?: string; unreadOnly?: boolean; category?: string;
 }
 
-export function useNotifications(filters: NotificationFilters) {
+export function useNotifications(filters: NotificationFilters, enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ['notifications', filters],
     queryFn: async () => (await api.get<NotificationPage>('/notifications', {
       params: {
@@ -29,8 +30,9 @@ export function useNotifications(filters: NotificationFilters) {
   });
 }
 
-export function useUnreadNotificationCount() {
+export function useUnreadNotificationCount(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: ['notifications', 'unread-count'],
     queryFn: async () => (await api.get<{ count: number }>('/notifications/unread-count')).data.count,
     refetchInterval: 20_000

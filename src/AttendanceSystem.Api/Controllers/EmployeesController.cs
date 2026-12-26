@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using AttendanceSystem.Application.Common;
 using AttendanceSystem.Application.DTOs.Employees;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -17,7 +18,7 @@ public sealed class EmployeesController : ControllerBase
     public EmployeesController(IEmployeeService employeeService)
         => _employeeService = employeeService;
 
-    [HttpGet]
+    [HttpGet, Authorize(Policy = PermissionPolicies.EmployeesView)]
     [ProducesResponseType<PagedResult<EmployeeDto>>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -42,7 +43,7 @@ public sealed class EmployeesController : ControllerBase
         return Ok(employees);
     }
 
-    [HttpGet("{id:guid}")]
+    [HttpGet("{id:guid}"), Authorize(Policy = PermissionPolicies.EmployeesView)]
     [ProducesResponseType<EmployeeDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -52,8 +53,7 @@ public sealed class EmployeesController : ControllerBase
         return employee is null ? NotFound() : Ok(employee);
     }
 
-    [HttpPost]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpPost, Authorize(Policy = PermissionPolicies.EmployeesCreate)]
     [ProducesResponseType<EmployeeDto>(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -72,8 +72,7 @@ public sealed class EmployeesController : ControllerBase
         return CreatedAtAction(nameof(Get), new { id = result.Value!.Id }, result.Value);
     }
 
-    [HttpPut("{id:guid}")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpPut("{id:guid}"), Authorize(Policy = PermissionPolicies.EmployeesEdit)]
     [ProducesResponseType<EmployeeDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -90,8 +89,7 @@ public sealed class EmployeesController : ControllerBase
             : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpDelete("{id:guid}")]
-    [Authorize(Policy = "AdminOnly")]
+    [HttpDelete("{id:guid}"), Authorize(Policy = PermissionPolicies.EmployeesDelete)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -104,8 +102,7 @@ public sealed class EmployeesController : ControllerBase
             : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpPost("{id:guid}/credentials")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpPost("{id:guid}/credentials"), Authorize(Policy = PermissionPolicies.EmployeesCredentials)]
     [ProducesResponseType<EmployeeCredentialDto>(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -123,16 +120,14 @@ public sealed class EmployeesController : ControllerBase
             : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpGet("{id:guid}/credentials")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpGet("{id:guid}/credentials"), Authorize(Policy = PermissionPolicies.EmployeesCredentials)]
     public async Task<IActionResult> ListCredentials(Guid id, CancellationToken cancellationToken)
     {
         var employee = await _employeeService.GetAsync(id, cancellationToken);
         return employee is null ? NotFound() : Ok(await _employeeService.ListCredentialsAsync(id, cancellationToken));
     }
 
-    [HttpDelete("{id:guid}/credentials/{credentialId:guid}")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpDelete("{id:guid}/credentials/{credentialId:guid}"), Authorize(Policy = PermissionPolicies.EmployeesCredentials)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -148,8 +143,7 @@ public sealed class EmployeesController : ControllerBase
             : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpPost("{id:guid}/credentials/{credentialId:guid}/enroll")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpPost("{id:guid}/credentials/{credentialId:guid}/enroll"), Authorize(Policy = PermissionPolicies.EmployeesCredentials)]
     [ProducesResponseType<CredentialEnrollmentResult>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -180,36 +174,32 @@ public sealed class EmployeesController : ControllerBase
         return Ok(enrollment);
     }
 
-    [HttpPost("{id:guid}/access-level")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpPost("{id:guid}/access-level"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> AssignAccessLevel(Guid id, [FromBody] AssignAccessLevelRequest request, CancellationToken cancellationToken)
     {
         var result = await _employeeService.AssignAccessLevelAsync(id, request, cancellationToken);
         return result.IsSuccess ? Ok(result.Value) : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpGet("{id:guid}/overrides")]
+    [HttpGet("{id:guid}/overrides"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> ListOverrides(Guid id, CancellationToken cancellationToken)
         => Ok(await _employeeService.ListOverridesAsync(id, cancellationToken));
 
-    [HttpPost("{id:guid}/overrides")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpPost("{id:guid}/overrides"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> AddOverride(Guid id, [FromBody] CreateEmployeeOverrideRequest request, CancellationToken cancellationToken)
     {
         var result = await _employeeService.AddOverrideAsync(id, request, cancellationToken);
         return result.IsSuccess ? StatusCode(StatusCodes.Status201Created, new { id = result.Value }) : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpDelete("{id:guid}/overrides/{overrideId:guid}")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpDelete("{id:guid}/overrides/{overrideId:guid}"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> RemoveOverride(Guid id, Guid overrideId, CancellationToken cancellationToken)
     {
         var result = await _employeeService.RemoveOverrideAsync(id, overrideId, cancellationToken);
         return result.IsSuccess ? NoContent() : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpPost("{id:guid}/sync")]
-    [Authorize(Policy = "AdminOrHr")]
+    [HttpPost("{id:guid}/sync"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> Sync(Guid id, CancellationToken cancellationToken)
     {
         var result = await _employeeService.SyncAsync(id, cancellationToken);
@@ -220,7 +210,7 @@ public sealed class EmployeesController : ControllerBase
         return Ok(sync);
     }
 
-    [HttpPost("{id:guid}/photo"), Authorize(Policy = "AdminOrHr")]
+    [HttpPost("{id:guid}/photo"), Authorize(Policy = PermissionPolicies.EmployeesEdit)]
     [ProducesResponseType<EmployeePhotoDto>(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -249,7 +239,7 @@ public sealed class EmployeesController : ControllerBase
             : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpGet("{id:guid}/photo/{*storageKey}"), Authorize(Policy = "AnyRole")]
+    [HttpGet("{id:guid}/photo/{*storageKey}"), Authorize(Policy = PermissionPolicies.EmployeePhotoRead)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -271,7 +261,7 @@ public sealed class EmployeesController : ControllerBase
         return File(result.Value, contentType, enableRangeProcessing: true);
     }
 
-    [HttpDelete("{id:guid}/photo"), Authorize(Policy = "AdminOrHr")]
+    [HttpDelete("{id:guid}/photo"), Authorize(Policy = PermissionPolicies.EmployeesEdit)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
@@ -282,7 +272,7 @@ public sealed class EmployeesController : ControllerBase
         return result.IsSuccess ? NoContent() : EmployeeError(result.Error, result.ErrorCode);
     }
 
-    [HttpDelete("{id:guid}/photo/remove"), Authorize(Policy = "AdminOrHr")]
+    [HttpDelete("{id:guid}/photo/remove"), Authorize(Policy = PermissionPolicies.EmployeesEdit)]
     [ProducesResponseType<EmployeeDto>(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]

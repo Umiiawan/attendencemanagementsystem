@@ -1,6 +1,6 @@
 # Windows installer build and acceptance
 
-The Windows installer **1.2.0** is built on a **Windows x64** machine (or the provided GitHub Actions Windows runner). The
+The AAA Attendance Management System Windows installer **1.2.0** is built on a **Windows x64** machine (or the provided GitHub Actions Windows runner). The
 macOS build environment cannot produce or execute `AttendanceSystem-Setup-x64.exe`; this document is the exact
 procedure for the owner.
 
@@ -12,7 +12,8 @@ procedure for the owner.
 - the trimmed official PostgreSQL **16.16** Windows x64 binaries (`pgsql/bin`, `pgsql/lib`, `pgsql/share`);
 - the Microsoft Visual C++ 2015-2022 x64 runtime installer;
 - the owner activation credential **BCrypt verifier** only;
-- installation and uninstallation PowerShell helpers;
+- installation, uninstallation and one-click launcher PowerShell helpers;
+- the seven-resolution AAA Windows icon (16, 24, 32, 48, 64, 128, 256) and branded wizard image;
 - customer PDF manuals and updated H08.1 installation/upgrade/dependency guides, commercial license, third-party notices, release notes and known limitations;
 - a generated `build-manifest.json` and SHA-256 checksum file in the customer package.
 
@@ -107,7 +108,9 @@ The build script publishes the API, Worker and Setup for `win-x64` self-containe
 into the API web root, validates the owner hash, writes the commercial licensing configuration, rejects vendor tools,
 private keys, `.lic` files, development settings and mutable data directories, verifies required native files and
 PostgreSQL backup tools, compiles the Inno Setup installer, and writes the immutable build manifest and checksum file.
-It does not print the owner credential.
+It does not print the owner credential. The application version is read from `frontend/package.json` and passed to Inno Setup with `/DAppVersion=`; the supported build script must be used (Inno Setup requires this define).
+
+The branded installer preserves AppId, publisher, service identifiers, database identifiers and licensing product strings. It installs an **AAA Attendance** desktop shortcut and Start Menu entry that use the installed launcher, the original AAA ICO, quoted arguments and the application working directory. The helper checks/starts the three services, waits for API health, then opens the installed local URL. `Test-InstallerBranding.ps1` validates the static configuration and every required ICO resolution.
 
 ## 3. GitHub Actions (no Windows machine required)
 

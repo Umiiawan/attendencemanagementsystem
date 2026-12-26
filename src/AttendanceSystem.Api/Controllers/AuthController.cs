@@ -28,7 +28,7 @@ public sealed class AuthController : ControllerBase
         CancellationToken cancellationToken)
     {
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
-        if (_limiter.IsBlocked(request.Username ?? string.Empty, ip))
+        if (!_limiter.TryBeginAttempt(request.Username ?? string.Empty, ip))
             return StatusCode(StatusCodes.Status429TooManyRequests, new ProblemDetails
             {
                 Status = 429, Title = "Too many attempts", Detail = "Too many failed sign-in attempts. Wait 15 minutes and try again."
@@ -41,7 +41,6 @@ public sealed class AuthController : ControllerBase
             return Ok(result.Value);
         }
 
-        _limiter.RegisterFailure(request.Username ?? string.Empty, ip);
         return Unauthorized(new ProblemDetails
         {
             Status = StatusCodes.Status401Unauthorized,
@@ -65,6 +64,14 @@ public sealed class AuthController : ControllerBase
                 Title = "Authentication required",
                 Detail = result.Error
             });
+    }
+
+    [HttpPost("logout")]
+    [Authorize]
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
+    {
+        var result = await _authService.LogoutAsync(cancellationToken);
+        return result.IsSuccess ? NoContent() : Unauthorized();
     }
 
     [HttpPost("change-password")]

@@ -1,5 +1,6 @@
 using AttendanceSystem.Application.DTOs.Reports;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Settings;
 using AttendanceSystem.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,7 +15,9 @@ public sealed class ReportService(AppDbContext db) : IReportService
     public async Task<ReportTable> GenerateAsync(string type, DateOnly from, DateOnly to, Guid? departmentId, Guid? employeeId, CancellationToken cancellationToken)
     {
         var data = await QueryPageAsync(type, from, to, departmentId, employeeId, 1, int.MaxValue, cancellationToken);
-        return new(data.Type, data.Columns, data.Rows);
+        var organization = await db.Settings.AsNoTracking().Where(x => x.Key == SystemSettingsKeys.CompanyName)
+            .Select(x => x.Value).FirstOrDefaultAsync(cancellationToken);
+        return new(data.Type, data.Columns, data.Rows) { Organization = string.IsNullOrWhiteSpace(organization) ? "AAA Safety & Security" : organization };
     }
 
     public async Task<ReportPreviewDto> PreviewAsync(string type, DateOnly from, DateOnly to, Guid? departmentId, Guid? employeeId, int page, int pageSize, CancellationToken cancellationToken)
@@ -27,7 +30,19 @@ public sealed class ReportService(AppDbContext db) : IReportService
         int page, int pageSize, CancellationToken ct)
     {
         var kind = type.Trim().ToLowerInvariant();
-        if (kind is "daily" or "monthly" or "late" or "absent" or "overtime")
+        if (kind == "monthly")
+        {
+            var grouped = MonthlyAttendanceQuery.Create(db, fromDate, toDate, departmentId, employeeId);
+            var total = await grouped.CountAsync(ct);
+            var rows = await grouped.OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.EmployeeName)
+                .ThenBy(x => x.EmployeeCode).ThenBy(x => x.EmployeeId)
+                .Skip(Offset(page, pageSize)).Take(pageSize).ToListAsync(ct);
+            var columns = new[] { "Month", "Employee Code", "Employee", "Department", "Recorded Days", "Present Days", "Absent Days", "Late Days", "Work Minutes", "Overtime Minutes", "Incomplete Days", "Half-day Days", "Holiday Days" };
+            return new(kind, columns, rows.Select(x => (IReadOnlyList<string>)[$"{x.Year:D4}-{x.Month:D2}", x.EmployeeCode, x.EmployeeName,
+                x.Department ?? "", S(x.RecordedDays), S(x.PresentDays), S(x.AbsentDays), S(x.LateDays), S(x.WorkMinutes), S(x.OvertimeMinutes),
+                S(x.IncompleteDays), S(x.HalfDayDays), S(x.HolidayDays)]).ToArray(), total);
+        }
+        if (kind is "daily" or "late" or "absent" or "overtime")
         {
             var query = from summary in db.AttendanceSummaries.AsNoTracking()
                         join employee in db.Employees.AsNoTracking() on summary.EmployeeId equals employee.Id
@@ -46,21 +61,6 @@ public sealed class ReportService(AppDbContext db) : IReportService
             if (kind == "late") query = query.Where(x => x.LateMinutes > 0);
             if (kind == "absent") query = query.Where(x => x.Status == "absent");
             if (kind == "overtime") query = query.Where(x => x.OvertimeMinutes > 0);
-
-            if (kind == "monthly")
-            {
-                var grouped = query.GroupBy(x => new { x.Date.Year, x.Date.Month, x.EmployeeId, x.EmployeeCode, x.EmployeeName, x.Department })
-                    .Select(g => new { Year = g.Key.Year, Month = g.Key.Month, EmployeeCode = g.Key.EmployeeCode, EmployeeName = g.Key.EmployeeName,
-                        Department = g.Key.Department, RecordedDays = g.Count(), PresentDays = g.Count(x => x.Status == "present"),
-                        AbsentDays = g.Count(x => x.Status == "absent"), LateDays = g.Count(x => x.LateMinutes > 0),
-                        WorkMinutes = g.Sum(x => x.WorkMinutes), OvertimeMinutes = g.Sum(x => x.OvertimeMinutes) });
-                var total = await grouped.CountAsync(ct);
-                var rows = await grouped.OrderBy(x => x.Year).ThenBy(x => x.Month).ThenBy(x => x.EmployeeName)
-                    .Skip(Offset(page, pageSize)).Take(pageSize).ToListAsync(ct);
-                var columns = new[] { "Month", "Employee Code", "Employee", "Department", "Recorded Days", "Present Days", "Absent Days", "Late Days", "Work Minutes", "Overtime Minutes" };
-                return new(kind, columns, rows.Select(x => (IReadOnlyList<string>)[$"{x.Year:D4}-{x.Month:D2}", x.EmployeeCode, x.EmployeeName,
-                    x.Department, S(x.RecordedDays), S(x.PresentDays), S(x.AbsentDays), S(x.LateDays), S(x.WorkMinutes), S(x.OvertimeMinutes)]).ToArray(), total);
-            }
 
             var count = await query.CountAsync(ct);
             var records = await query.OrderBy(x => x.Date).ThenBy(x => x.EmployeeName).Skip(Offset(page, pageSize)).Take(pageSize).ToListAsync(ct);

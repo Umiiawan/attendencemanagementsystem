@@ -125,7 +125,7 @@ public sealed class SprintFOwnerSubscriptionTests(SprintFOwnerFixture fixture) :
         var onboarding = new OnboardingService(db, license, license, subscriptions, new BcryptPasswordHasher(),
             audit, config, NullLogger<OnboardingService>.Instance);
         var auth = new AuthService(db, new BcryptPasswordHasher(), config, new Microsoft.AspNetCore.Http.HttpContextAccessor(),
-            license, NullLogger<AuthService>.Instance);
+            NullLogger<AuthService>.Instance);
         return (onboarding, auth, license);
     }
 
@@ -207,7 +207,6 @@ public sealed class SprintFOwnerSubscriptionTests(SprintFOwnerFixture fixture) :
 
         var login = await auth.LoginAsync(new LoginRequest { Username = "sprintf-admin", Password = AdminPassword }, default);
         Assert.True(login.IsSuccess);
-        Assert.Equal("Active", login.Value!.License?.Status);
         Assert.Equal("admin", login.Value.User.Role);
         Assert.Equal("Active", (await license.GetStatusAsync()).Status);
 
@@ -257,8 +256,6 @@ public sealed class SprintFOwnerSubscriptionTests(SprintFOwnerFixture fixture) :
 
         var login = await auth.LoginAsync(new LoginRequest { Username = "expiry-admin", Password = "ExpiryPass1!" }, default);
         Assert.True(login.IsSuccess);
-        Assert.True(login.Value!.License?.IsExpired);
-        Assert.Equal("Expired", login.Value.License!.Status);
 
         var state = await db.InstallationStates.SingleAsync(x => x.Id == 1);
         state.LastObservedUtc = DateTimeOffset.UtcNow.AddMinutes(30);
@@ -320,13 +317,17 @@ public sealed class SprintFOwnerSubscriptionTests(SprintFOwnerFixture fixture) :
         db.AttendanceLogs.Add(new AppAttendanceLog { Id = Guid.NewGuid(), EmployeeId = employee.Id, PunchTime = DateTimeOffset.UtcNow.AddDays(-2), Direction = "in", CreatedAt = DateTimeOffset.UtcNow });
         await db.SaveChangesAsync();
 
-        await subscriptions.ApplyAsync(new OwnerCredentialRequest { Credential = Credential, RequestId = Guid.NewGuid() }, null, "127.0.0.1");
+        await subscriptions.ApplyAsync(new OwnerCredentialRequest { Credential = Credential, RequestId = Guid.NewGuid() }, userBefore.Id, "127.0.0.1");
         var subscription = await db.Subscriptions.SingleAsync();
         subscription.ExpiresAt = DateTimeOffset.UtcNow.AddDays(-9);
         await db.SaveChangesAsync();
         Assert.Equal("Expired", (await license.GetStatusAsync()).Status);
 
-        var renewed = await subscriptions.ApplyAsync(new OwnerCredentialRequest { Credential = Credential, RequestId = Guid.NewGuid() }, null, "127.0.0.1");
+        var denied = await subscriptions.ApplyAsync(new OwnerCredentialRequest { Credential = Credential, RequestId = Guid.NewGuid() }, null, "127.0.0.1");
+        Assert.Equal(SubscriptionApplyOutcome.AdministratorRequired, denied.Outcome);
+        Assert.Equal("Expired", (await license.GetStatusAsync()).Status);
+
+        var renewed = await subscriptions.ApplyAsync(new OwnerCredentialRequest { Credential = Credential, RequestId = Guid.NewGuid() }, userBefore.Id, "127.0.0.1");
         Assert.Equal(SubscriptionApplyOutcome.Renewed, renewed.Outcome);
         Assert.InRange(renewed.ExpiresAt!.Value, DateTimeOffset.UtcNow.AddMonths(6).AddMinutes(-1), DateTimeOffset.UtcNow.AddMonths(6).AddMinutes(1));
         Assert.Equal("Active", (await license.GetStatusAsync()).Status);
@@ -336,6 +337,63 @@ public sealed class SprintFOwnerSubscriptionTests(SprintFOwnerFixture fixture) :
         Assert.Equal("unchanged-hash", (await db.Users.AsNoTracking().SingleAsync()).PasswordHash);
         Assert.Single(await db.Departments.AsNoTracking().ToListAsync());
         Assert.Contains(audit.Events, x => x.Action == "license.subscription-renewed");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task H122A_ConcurrentAdminDemotionsLeaveOneActiveAdministrator()
+    {
+        Assert.True(fixture.Enabled, "Disposable PostgreSQL required.");
+        await using var seed = fixture.NewContext();
+        await ResetAsync(seed);
+        var first = new AppUser { Id = Guid.NewGuid(), Username = "race-a", PasswordHash = "synthetic", Role = "admin", IsActive = true };
+        var second = new AppUser { Id = Guid.NewGuid(), Username = "race-b", PasswordHash = "synthetic", Role = "admin", IsActive = true };
+        seed.Users.AddRange(first, second);
+        await seed.SaveChangesAsync();
+        async Task<bool> Demote(Guid id)
+        {
+            await using var db = fixture.NewContext();
+            var service = new UserService(db, new BcryptPasswordHasher(), new RecordingAudit(), NullLogger<UserService>.Instance);
+            return (await service.UpdateAsync(id, new AttendanceSystem.Application.DTOs.MasterData.UpdateUserRequest { Role = "user", IsActive = true, FullName = "Synthetic" }, default)).IsSuccess;
+        }
+        var results = await Task.WhenAll(Demote(first.Id), Demote(second.Id));
+        Assert.Single(results.Where(x => x));
+        Assert.Equal(1, await seed.Users.AsNoTracking().CountAsync(x => x.Role == "admin" && x.IsActive));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task H122A_AnonymousActivationCannotRenewAfterConcurrentBootstrap()
+    {
+        Assert.True(fixture.Enabled, "Disposable PostgreSQL required.");
+        var config = Config(HashFile());
+        await using (var seed = fixture.NewContext())
+        {
+            await ResetAsync(seed);
+            var (_, owner, _, _) = Build(seed, config);
+            Assert.Equal(SubscriptionApplyOutcome.Activated, (await owner.ApplyAsync(new OwnerCredentialRequest { Credential = Credential }, null, "127.0.0.1")).Outcome);
+        }
+        async Task<Guid> Bootstrap()
+        {
+            await using var db = fixture.NewContext();
+            var (onboarding, _, _) = Onboarding(db, config, new RecordingAudit());
+            return await onboarding.CreateInitialAdministratorAsync(new InitialAdministratorRequest
+            { Username = "race-bootstrap", FullName = "Race Bootstrap", Password = AdminPassword }, "127.0.0.1");
+        }
+        async Task<SubscriptionApplyOutcome> AnonymousRenew()
+        {
+            await using var db = fixture.NewContext();
+            var (_, owner, _, _) = Build(db, config);
+            return (await owner.ApplyAsync(new OwnerCredentialRequest { Credential = Credential }, null, "127.0.0.1")).Outcome;
+        }
+        var bootstrap = Bootstrap();
+        var renewal = AnonymousRenew();
+        await Task.WhenAll(bootstrap, renewal);
+        Assert.NotEqual(Guid.Empty, await bootstrap);
+        var renewalOutcome = await renewal;
+        Assert.Contains(renewalOutcome, new[] { SubscriptionApplyOutcome.Renewed, SubscriptionApplyOutcome.AdministratorRequired });
+        Assert.Equal(SubscriptionApplyOutcome.AdministratorRequired, await AnonymousRenew());
+        await using var verify = fixture.NewContext();
+        Assert.Single(await verify.Users.AsNoTracking().Where(x => x.Role == "admin").ToListAsync());
+        Assert.Equal(renewalOutcome == SubscriptionApplyOutcome.Renewed ? 2 : 1, await verify.SubscriptionEvents.CountAsync());
     }
 
     [Fact(Timeout = 120000)]

@@ -9,7 +9,7 @@ namespace AttendanceSystem.Infrastructure.Services;
 public sealed class AdministratorBootstrapService(AppDbContext db, IPasswordHasher passwordHasher)
 {
     public static IReadOnlySet<string> SupportedRoles { get; } = new HashSet<string>(StringComparer.Ordinal)
-        { "admin", "hr", "guard" };
+        { "admin", "user" };
 
     public async Task BootstrapAsync(string configuredSecret, string providedSecret, string fullName,
         string username, string password, CancellationToken cancellationToken = default)
@@ -27,7 +27,7 @@ public sealed class AdministratorBootstrapService(AppDbContext db, IPasswordHash
         ValidateInput(fullName, username, password);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(526052, 1)", cancellationToken);
+        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(526052, 3)", cancellationToken);
         if (await db.Users.AnyAsync(x => x.Role == "admin" && x.IsActive, cancellationToken))
             throw new InvalidOperationException("An active administrator already exists; bootstrap is one-time only.");
         var normalizedUsername = username.Trim().ToLowerInvariant();
@@ -54,9 +54,8 @@ public sealed class AdministratorBootstrapService(AppDbContext db, IPasswordHash
             throw new ArgumentException("Administrator full name is required and must be at most 100 characters.", nameof(fullName));
         if (string.IsNullOrWhiteSpace(username) || username.Trim().Length > 50)
             throw new ArgumentException("Administrator username is required and must be at most 50 characters.", nameof(username));
-        if (password.Length < 12 || !password.Any(char.IsUpper) || !password.Any(char.IsLower) ||
-            !password.Any(char.IsDigit) || !password.Any(c => !char.IsLetterOrDigit(c)))
-            throw new ArgumentException("Password must be at least 12 characters and contain upper case, lower case, a number, and a symbol.", nameof(password));
+        if (PasswordPolicy.Validate(password) is { } error)
+            throw new ArgumentException(error, nameof(password));
     }
 }
 

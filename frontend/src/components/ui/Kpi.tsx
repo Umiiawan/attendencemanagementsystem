@@ -14,7 +14,7 @@ export function Kpi({ label, value, hint, icon, tone = 'blue', loading }: {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-xs font-medium text-slate-500">{label}</p>
-          {loading ? <div className="mt-3 h-8 w-20 animate-pulse rounded bg-slate-100" />
+          {loading ? <div className="ui-skeleton mt-3 h-8 w-20 animate-pulse rounded" />
             : <p className="mt-2 text-[27px] font-semibold tabular-nums tracking-tight text-ink">{value}</p>}
           {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
         </div>

@@ -11,6 +11,7 @@ export function initialTheme(): Theme {
 }
 export function applyTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#101010' : '#F4F4F5');
 }
 export function useTheme() {
   const [theme, setTheme] = useState<Theme>(initialTheme);

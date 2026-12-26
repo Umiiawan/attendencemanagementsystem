@@ -34,6 +34,8 @@ type TabId = 'configuration' | 'credentials' | 'capabilities' | 'diagnostics' | 
 
 export function DevicesPage() {
   const admin = useAuthStore((state) => state.hasRole('admin'));
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const canSync = hasPermission('devices.sync');
   const toast = useToast();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
@@ -126,7 +128,7 @@ export function DevicesPage() {
         {deviceItems.map((device) => (
           <Card key={device.id} className="flex flex-col gap-3 p-5">
             <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2"><span className="grid h-9 w-9 place-items-center rounded-xl bg-blue-50 text-accent"><RadioTower size={17} /></span>
+              <div className="flex items-center gap-2"><span className="brand-soft grid h-9 w-9 place-items-center rounded-xl"><RadioTower size={17} /></span>
                 <div><h2 className="font-semibold text-ink">{device.name}</h2><p className="text-xs capitalize text-slate-500">{device.brand}{device.model ? ` · ${device.model}` : ''}</p></div></div>
               <StatusBadge status={device.isEnabled ? device.status : 'disabled'} />
             </div>
@@ -135,7 +137,7 @@ export function DevicesPage() {
             <div className="mt-auto flex flex-wrap gap-2">
               <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => setSelected(device)}>Manage</Button>
               {admin && <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => startEdit(device)}>Edit</Button>}
-              {admin && <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => setSyncing(device)}>Sync</Button>}
+              {canSync && <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => setSyncing(device)}>Sync</Button>}
             </div>
           </Card>
         ))}
@@ -218,13 +220,22 @@ function ModalForm({ open, title, onClose, children }: { open: boolean; title: s
 
 function DeviceDetail({ device, onChanged, onEdit }: { device: DeviceRow; onChanged: () => void; onEdit: () => void }) {
   const [tab, setTab] = useState<TabId>('configuration');
+  const admin = useAuthStore((state) => state.hasRole('admin'));
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const canSync = hasPermission('devices.sync');
+  const canMap = hasPermission('devices.mapping');
+  const canEvents = hasPermission('live.view');
+  const tabs: { id: TabId; label: string }[] = [
+    { id: 'configuration', label: 'Configuration' },
+    ...(admin ? [{ id: 'credentials' as const, label: 'Credentials' }, { id: 'diagnostics' as const, label: 'Diagnostics' }] : []),
+    { id: 'capabilities', label: 'Capabilities' },
+    ...(canSync ? [{ id: 'sync' as const, label: 'Synchronization' }] : []),
+    ...(admin || (canMap && device.brand === 'zkteco') ? [{ id: 'employees' as const, label: 'Employees' }] : []),
+    ...(canEvents ? [{ id: 'events' as const, label: 'Event history' }] : [])
+  ];
   return (
     <div className="space-y-4">
-      <Tabs items={[
-        { id: 'configuration', label: 'Configuration' }, { id: 'credentials', label: 'Credentials' },
-        { id: 'capabilities', label: 'Capabilities' }, { id: 'diagnostics', label: 'Diagnostics' },
-        { id: 'sync', label: 'Synchronization' }, { id: 'employees', label: 'Employees' }, { id: 'events', label: 'Event history' }
-      ]} active={tab} onChange={(id) => setTab(id as TabId)} />
+      <Tabs items={tabs} active={tab} onChange={(id) => setTab(id as TabId)} />
       {tab === 'configuration' && <Configuration device={device} onChanged={onChanged} onEdit={onEdit} />}
       {tab === 'credentials' && <Credentials device={device} onChanged={onChanged} />}
       {tab === 'capabilities' && <Capabilities device={device} />}
@@ -368,6 +379,8 @@ function SyncPanel({ device, onChanged }: { device: DeviceRow; onChanged: () => 
 }
 
 function EmployeeSyncPanel({ device }: { device: DeviceRow }) {
+  const admin = useAuthStore((state) => state.hasRole('admin'));
+  const canEmployees = useAuthStore((state) => state.hasPermission('employees.view'));
   const toast = useToast();
   const [employeeId, setEmployeeId] = useState('');
   const [machineUserId, setMachineUserId] = useState('');
@@ -379,7 +392,7 @@ function EmployeeSyncPanel({ device }: { device: DeviceRow }) {
     onError: (error) => toast(getErrorMessage(error), 'error')
   });
   const [confirming, setConfirming] = useState(false);
-  const employees = useQuery({ queryKey: ['device-employees'], queryFn: async () => (await api.get<Page<{ id: string; empCode: string; fullName: string }>>('/employees', { params: { page: 1, pageSize: 100, status: 'active' } })).data });
+  const employees = useQuery({ queryKey: ['device-employees'], enabled: canEmployees, queryFn: async () => (await api.get<Page<{ id: string; empCode: string; fullName: string }>>('/employees', { params: { page: 1, pageSize: 100, status: 'active' } })).data });
   const statuses = useQuery({ queryKey: ['device-employee-sync', device.id], queryFn: async () => (await api.get<EmployeeSyncStatus[]>(`/devices/${device.id}/employees/sync-status`)).data });
   const sync = useMutation({
     mutationFn: async (reason: string) => (await api.post(`/devices/${device.id}/employees/sync`, { employeeIds: employeeId ? [employeeId] : null, confirm: true, reason })).data as { succeeded: number; failed: number; items: { empCode: string; succeeded: boolean; message: string }[] },
@@ -402,12 +415,12 @@ function EmployeeSyncPanel({ device }: { device: DeviceRow }) {
         </FormGrid>
         <p className="text-xs text-slate-500">Correct an unused mapping only after confirming the new ID in quarantine. Existing imported attendance is never reassigned.</p>
         <Button variant="secondary" disabled={!machineUserId.trim() || !employeeCode.trim() || mapping.isPending} onClick={() => mapping.mutate()}>Save local mapping</Button>
-      </div> : <FormGrid>
+      </div> : admin ? <FormGrid>
         <Select label="Employee (optional)" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
           <option value="">All active employees</option>{(employees.data?.items ?? []).map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName} · {employee.empCode}</option>)}
         </Select>
         <div className="flex items-end"><Button variant="secondary" onClick={() => setConfirming(true)} disabled={['zkteco','dahua','anviz-local','suprema-biostar2'].includes(device.brand)}><Users size={15} />Synchronize employees</Button></div>
-      </FormGrid>}
+      </FormGrid> : null}
       {(statuses.data ?? []).length === 0 ? <EmptyState title="No employee sync history" description="Run a synchronization to create per-employee status." />
         : <ul className="divide-y divide-line rounded-xl border border-line">
           {statuses.data!.map((status) => <li key={status.id} className="flex items-center justify-between gap-3 px-4 py-2.5">

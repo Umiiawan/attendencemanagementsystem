@@ -47,7 +47,9 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
             _storageRoot = Path.Combine(hostEnvironment.ContentRootPath, "employee_photos");
         }
 
+        RejectReparsePoint(_storageRoot);
         Directory.CreateDirectory(_storageRoot);
+        RejectReparsePoint(_storageRoot);
         RestrictDirectory(_storageRoot);
         _logger.LogInformation("Employee photo storage initialized at {Path}", _storageRoot);
     }
@@ -81,14 +83,16 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
         // Generate storage key
         var extension = GetExtension(contentType);
         var storageKey = $"{employeeId}/{Guid.NewGuid()}{extension}";
-        var fullPath = GetFullPath(storageKey);
+        var fullPath = GetFullPath(employeeId, storageKey);
 
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        RejectReparsePoint(Path.GetDirectoryName(fullPath)!);
+        RejectReparsePoint(fullPath);
         RestrictDirectory(Path.GetDirectoryName(fullPath)!);
 
         // Save the original
         stream.Position = 0;
-        await using (var fileStream = File.Create(fullPath))
+        await using (var fileStream = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
             await stream.CopyToAsync(fileStream, cancellationToken);
         }
@@ -103,7 +107,7 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
 
     public async Task<Stream?> GetAsync(Guid employeeId, string storageKey, CancellationToken cancellationToken)
     {
-        var fullPath = GetFullPath(storageKey);
+        var fullPath = GetFullPath(employeeId, storageKey);
         if (!File.Exists(fullPath))
             return null;
 
@@ -113,8 +117,9 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
 
     public async Task<bool> DeleteAsync(Guid employeeId, string storageKey, CancellationToken cancellationToken)
     {
-        var fullPath = GetFullPath(storageKey);
+        var fullPath = GetFullPath(employeeId, storageKey);
         var thumbPath = GetThumbnailPath(fullPath);
+        RejectReparsePoint(thumbPath);
 
         var deleted = false;
         if (File.Exists(fullPath))
@@ -150,14 +155,18 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
 
     public async Task<bool> ExistsAsync(Guid employeeId, string storageKey, CancellationToken cancellationToken)
     {
-        var fullPath = GetFullPath(storageKey);
+        var fullPath = GetFullPath(employeeId, storageKey);
         return File.Exists(fullPath);
     }
 
-    private string GetFullPath(string storageKey)
+    private string GetFullPath(Guid employeeId, string storageKey)
     {
         // Validate storage key to prevent path traversal or escaped storage roots.
-        if (storageKey.Contains("..") || storageKey.StartsWith("/") || storageKey.StartsWith("\\"))
+        var parts = storageKey.Split('/');
+        if (parts.Length != 2 || !Guid.TryParse(parts[0], out var owner) || owner != employeeId ||
+            !Guid.TryParse(Path.GetFileNameWithoutExtension(parts[1]), out _) ||
+            Path.GetExtension(parts[1]) is not (".jpg" or ".png" or ".webp") ||
+            parts[1].Contains('\\') || storageKey.Contains("..") || storageKey.StartsWith("/") || storageKey.StartsWith("\\"))
             throw new InvalidOperationException("Invalid storage key");
 
         var root = Path.GetFullPath(_storageRoot);
@@ -165,7 +174,22 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
         var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(prefix, StringComparison.Ordinal))
             throw new InvalidOperationException("Invalid storage key");
+        // Check the configured root and every storage-key component, including a dangling link.
+        RejectReparsePoint(root);
+        RejectReparsePoint(Path.GetDirectoryName(fullPath)!);
+        RejectReparsePoint(fullPath);
         return fullPath;
+    }
+
+    private static void RejectReparsePoint(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("Photo storage cannot traverse symbolic links or reparse points.");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
     }
 
     private static void RestrictFile(string path)
@@ -210,7 +234,8 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
             if (codec is null)
                 return new PhotoValidationResult(false, "Invalid image file: the image could not be decoded.", 0, 0, 0, contentType);
             var expected = contentType.ToLowerInvariant() switch { "image/jpeg" => SKEncodedImageFormat.Jpeg, "image/png" => SKEncodedImageFormat.Png, "image/webp" => SKEncodedImageFormat.Webp, _ => (SKEncodedImageFormat)(-1) };
-            if (codec.EncodedFormat != expected || codec.FrameCount != 1)
+            // Skia reports 0 frames for some static images; only multi-frame images are animated.
+            if (codec.EncodedFormat != expected || codec.FrameCount > 1)
                 return new PhotoValidationResult(false, "Image format does not match the declared type or is animated.", 0, 0, bytes.Length, contentType);
             var info = codec.Info;
             if (info.Width <= 0 || info.Height <= 0)
@@ -249,7 +274,8 @@ public sealed class EmployeePhotoStorage : IEmployeePhotoStorage
             using var image = SKImage.FromBitmap(resized);
             using var data = image.Encode(SKEncodedImageFormat.Jpeg, 82);
             if (data is null) return Task.CompletedTask;
-            using var output = File.Create(thumbPath);
+            RejectReparsePoint(thumbPath);
+            using var output = new FileStream(thumbPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             data.SaveTo(output);
             RestrictFile(thumbPath);
         }

@@ -6,16 +6,27 @@ import { RestrictedModeBanner } from '../../features/license/components/Restrict
 import { SubscriptionBanner } from '../../features/license/components/SubscriptionBanner';
 import { LicenseGate } from '../LicenseGate';
 
+const collapseKey = 'attendance.sidebar.collapsed';
+
 export function AppShell() {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem(collapseKey) === '1'; } catch { return false; }
+  });
   const [mobileOpen, setMobileOpen] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const location = useLocation();
   useEffect(() => { setMobileOpen(false); mainRef.current?.scrollTo({ top: 0 }); }, [location.pathname]);
+  function toggleSidebar() {
+    setCollapsed((value) => {
+      const next = !value;
+      try { localStorage.setItem(collapseKey, next ? '1' : '0'); } catch { /* preference still applies for this session */ }
+      return next;
+    });
+  }
   return (
     <div className="app-shell flex h-dvh overflow-hidden bg-mist">
       <a className="skip-link" href="#main-content">Skip to content</a>
-      <Sidebar collapsed={collapsed} mobileOpen={mobileOpen} onToggle={() => setCollapsed((value) => !value)} onCloseMobile={() => setMobileOpen(false)} />
+      <Sidebar collapsed={collapsed} mobileOpen={mobileOpen} onToggle={toggleSidebar} onCloseMobile={() => setMobileOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar onOpenMobile={() => setMobileOpen(true)} />
         <main id="main-content" tabIndex={-1} ref={mainRef} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 sm:px-6 lg:px-8">

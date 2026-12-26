@@ -77,7 +77,7 @@ public sealed class Phase1PersistenceTests : IAsyncLifetime
         }, default);
         Assert.True(admin.IsSuccess);
 
-        var demote = await users.UpdateAsync(admin.Value!.Id, new UpdateUserRequest { FullName = "Only Admin", Role = "hr", IsActive = true }, default);
+        var demote = await users.UpdateAsync(admin.Value!.Id, new UpdateUserRequest { FullName = "Only Admin", Role = "user", IsActive = true }, default);
         Assert.False(demote.IsSuccess);
         Assert.Equal("LAST_ADMIN", demote.ErrorCode);
 
@@ -86,7 +86,7 @@ public sealed class Phase1PersistenceTests : IAsyncLifetime
             Username = $"admin2-{suffix}", FullName = "Second Admin", Role = "admin", Password = "CorrectHorse9!"
         }, default);
         Assert.True(second.IsSuccess);
-        var nowAllowed = await users.UpdateAsync(admin.Value.Id, new UpdateUserRequest { FullName = "Only Admin", Role = "hr", IsActive = true }, default);
+        var nowAllowed = await users.UpdateAsync(admin.Value.Id, new UpdateUserRequest { FullName = "Only Admin", Role = "user", IsActive = true }, default);
         Assert.True(nowAllowed.IsSuccess);
     }
 

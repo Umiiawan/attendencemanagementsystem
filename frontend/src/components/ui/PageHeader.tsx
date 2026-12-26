@@ -1,18 +1,20 @@
 import type { ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
+import { branding } from '../../lib/branding';
 
-const labels: Record<string, string> = {
+export const routeTitles: Record<string, string> = {
   '/': 'Dashboard', '/live': 'Live monitoring', '/employees': 'Employees', '/departments': 'Departments',
   '/shifts': 'Shifts', '/attendance': 'Attendance', '/punch-policies': 'Punch policies',
   '/holiday-calendars': 'Holiday calendars', '/devices': 'Devices', '/device-control': 'Device control', '/doors': 'Doors',
   '/access-levels': 'Access levels', '/time-zones': 'Access time zones', '/overrides': 'Employee overrides',
   '/alarms': 'Security alarms', '/reports': 'Reports', '/audit': 'Audit logs', '/users': 'Users and roles',
-  '/setup': 'First-run setup', '/settings': 'System settings', '/license': 'License', '/diagnostics': 'Diagnostics', '/network-discovery': 'Network discovery'
+  '/setup': 'First-run setup', '/settings': 'System settings', '/license': 'License', '/diagnostics': 'Diagnostics', '/network-discovery': 'Network discovery',
+  '/login': 'Sign in', '/onboarding': 'First-run setup', '/renew': 'Subscription renewal', '/unauthorized': 'Not authorized'
 };
 
 export function Breadcrumbs() {
   const { pathname } = useLocation();
-  const current = labels[pathname] ?? 'Attendance system';
+  const current = routeTitles[pathname] ?? branding.shortName;
   return (
     <nav aria-label="Breadcrumb" className="text-xs text-slate-500">
       <ol className="flex items-center gap-1.5">

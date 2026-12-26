@@ -4,6 +4,8 @@
 > and is activated by the software owner with a confidential credential. See
 > [commercial-license.md](commercial-license.md).
 
+> **H11.7D branding:** the installer now presents AAA Attendance Management System / AAA Attendance / AAA Attendance Setup with the original AAA Safety & Security icon. Branded desktop and Start Menu shortcuts target the installed one-click launcher. Windows runtime acceptance remains pending; see [h11.7d-installer-branding.md](h11.7d-installer-branding.md).
+>
 > **Status (installer 1.2.0):** the offline installer source, bundled PostgreSQL 16.16 payload, VC++ runtime,
 > recovery/diagnostics logic and GitHub Actions build plus runtime-acceptance workflow are complete. The executable
 > was **not compiled or executed in this macOS build environment**. Windows installation, reboot, repair, upgrade,
@@ -84,13 +86,15 @@ rotate every installed system if the credential may have leaked. See
 4. It extracts the bundled PostgreSQL 16.16 payload, initializes the data directory, configures localhost-only
    access and starts the `AttendanceSystemPostgres` service.
 5. It creates a unique `attendance_app` role and `attendance` database, generates the JWT key, database password and
-   device-credential key, writes protected configuration, and applies **all eight migrations** plus default master
-   data.
+   device-credential key, writes protected configuration, and applies **all compiled migrations** (13 at this
+   baseline) plus default master data.
 6. It registers `AttendanceSystemApi` and `AttendanceSystemWorker` as automatic Windows services with restart
    actions, a PostgreSQL dependency and service-specific `Production` environment settings.
 7. It chooses a free API port (starting at 5000). By default the API binds `127.0.0.1`; only when the LAN task is
-   explicitly selected does it bind all interfaces and add the scoped Domain/Private firewall rule. It opens
-   `http://localhost:<port>/onboarding`.
+   explicitly selected does it bind all interfaces and add the scoped Domain/Private firewall rule. It stores the
+   application URL and creates the branded shortcuts. The Finish page offers an optional launch; otherwise open the
+   **AAA Attendance** shortcut. The launcher starts required services, waits for health and opens the URL, which
+   displays login or first-run onboarding.
 8. The software owner enters the confidential activation credential. The backend creates the six-calendar-month
    subscription.
 9. The customer creates the one-time administrator account. Signup is accepted only from the server itself and is
@@ -104,7 +108,8 @@ License page or the collapsible *Existing installation* section on the login pag
 
 - Services start automatically on boot: `AttendanceSystemPostgres`, `AttendanceSystemApi`,
   `AttendanceSystemWorker`.
-- URL: `C:\ProgramData\AttendanceSystem\install-url.txt` and the Start Menu/desktop shortcut.
+- Application version: read from `frontend/package.json` at build time (`1.2.0` at this baseline) and shown consistently in the UI and installer.
+- URL: `C:\ProgramData\AttendanceSystem\install-url.txt` and the installed **AAA Attendance** desktop/Start Menu shortcut. The shortcut runs the installed launcher, which checks the services and health before opening the local URL.
 - Logs: `C:\ProgramData\AttendanceSystem\logs` (API, Worker, install, migration and PostgreSQL logs are separate).
 - Backups: `C:\ProgramData\AttendanceSystem\backups`.
 - Database data: `C:\ProgramData\AttendanceSystem\PostgreSQL\data`.

@@ -23,6 +23,7 @@ using AttendanceSystem.Application.Time;
 using AttendanceSystem.Infrastructure.Time;
 using AttendanceSystem.Infrastructure.Security;
 using AttendanceSystem.Application.Access;
+using AttendanceSystem.Application.Security;
 using AttendanceSystem.DAL;
 using Microsoft.EntityFrameworkCore;
 
@@ -41,6 +42,7 @@ public static class DependencyInjection
         services.AddScoped<IAppDbContext>(provider => provider.GetRequiredService<AppDbContext>());
         services.AddHttpContextAccessor();
         services.AddScoped<IAuthService, AuthService>();
+        services.AddScoped<IUserSessionVersionReader, UserSessionVersionReader>();
         services.AddScoped<IDeviceService, DeviceService>();
         services.AddScoped<IDoorService, DoorService>();
         services.AddScoped<IEmployeeService, EmployeeService>();

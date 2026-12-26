@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Security;
 using AttendanceSystem.Application.DTOs.Reports;
 using AttendanceSystem.Api.Reporting;
 using Microsoft.AspNetCore.Authorization;
@@ -17,7 +18,7 @@ public sealed class ReportsController(IReportService reports) : ControllerBase
     private static readonly HashSet<string> ReportTypes = new(StringComparer.OrdinalIgnoreCase)
         { "daily", "monthly", "late", "absent", "overtime", "access-log", "denied-access", "movement" };
 
-    [HttpGet("{type}/preview")]
+    [HttpGet("{type}/preview"), Authorize(Policy = PermissionPolicies.ReportsView)]
     [ProducesResponseType<ReportPreviewDto>(StatusCodes.Status200OK)]
     public async Task<IActionResult> Preview(string type, [FromQuery, BindRequired] DateOnly from, [FromQuery, BindRequired] DateOnly to,
         [FromQuery] Guid? dept = null, [FromQuery] Guid? employeeId = null,
@@ -30,7 +31,7 @@ public sealed class ReportsController(IReportService reports) : ControllerBase
         return Ok(await reports.PreviewAsync(type, from, to, dept, employeeId, page, pageSize, cancellationToken));
     }
 
-    [HttpGet("{type}")]
+    [HttpGet("{type}"), Authorize(Policy = PermissionPolicies.ReportsExportWithView)]
     public async Task<IActionResult> Export(string type, [FromQuery, BindRequired] DateOnly from, [FromQuery, BindRequired] DateOnly to,
         [FromQuery] Guid? dept = null, [FromQuery] Guid? employeeId = null, [FromQuery] string format = "xlsx",
         CancellationToken cancellationToken = default)
@@ -44,7 +45,7 @@ public sealed class ReportsController(IReportService reports) : ControllerBase
         var suffix = $"{from:yyyyMMdd}-{to:yyyyMMdd}";
         var fileName = $"{report.Type}-{suffix}.{format.ToLowerInvariant()}";
         if (format.Equals("xlsx", StringComparison.OrdinalIgnoreCase))
-            return File(ReportFileWriter.Xlsx(report.Columns, report.Rows), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
-        return File(ReportFileWriter.Pdf($"{report.Type} report ({from:yyyy-MM-dd} to {to:yyyy-MM-dd})", report.Columns, report.Rows), "application/pdf", fileName);
+            return File(ReportFileWriter.Xlsx(report, from, to), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+        return File(ReportFileWriter.Pdf(report, from, to), "application/pdf", fileName);
     }
 }

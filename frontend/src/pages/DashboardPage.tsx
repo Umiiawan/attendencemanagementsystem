@@ -5,7 +5,7 @@ import { AlarmClock, ArrowDownRight, ArrowUpRight, CalendarDays, Fingerprint, Ra
 import { api, getErrorMessage } from '../lib/api';
 import { useAuthStore } from '../lib/auth';
 import { useHub } from '../lib/hooks/useHub';
-import { formatDateTime, formatTime, localDate, statusLabel } from '../lib/format';
+import { formatDateTime, formatTime, localDate, minutesToDuration, statusLabel } from '../lib/format';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Kpi } from '../components/ui/Kpi';
@@ -14,15 +14,26 @@ import { PageHeader } from '../components/ui/PageHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { EmployeeAvatar, ProtectedImage } from '../components/ui/EmployeeAvatar';
 import { EmptyState, ErrorState, SectionTitle, Skeleton } from '../components/ui/primitives';
-import { attendanceRate, fleetDistribution } from "./dashboardMetrics";
+import { attendanceRate, fleetDistribution, monthlyWorkTotals } from "./dashboardMetrics";
+import { isAdminRole, userHasPermission, userHasAnyPermission } from '../lib/permissions';
 import { AttendanceTrend, DeviceDonut } from "./DashboardCharts";
 import { useNotifications } from "../features/notifications/hooks/useNotifications";
-import { useLicense } from '../features/license/hooks/useLicense';
-import type { Alarm, AttendanceDashboard, AttendanceLog, DeviceRow, Door, DoorEvent, Page } from '../lib/types';
+import type { Alarm, AttendanceDashboard, AttendanceLog, AttendanceMonthly, DeviceRow, Door, DoorEvent, Page } from '../lib/types';
 
 export function DashboardPage() {
-  const role = useAuthStore((state) => state.user?.role?.toLowerCase() ?? '');
-  const canSeeDevices = ['admin', 'guard'].includes(role.toLowerCase());
+  const user = useAuthStore((state) => state.user);
+  const canSeeEmployees = userHasPermission(user, 'employees.view');
+  const canSeeDevices = userHasPermission(user, 'devices.view');
+  const canSeeAccess = userHasPermission(user, 'live.view');
+  const canSeeRaw = userHasAnyPermission(user, ['attendance.raw.view', 'live.view']);
+  const canSeeMonthly = userHasPermission(user, 'attendance.monthly.view');
+  const canSeeSnapshots = userHasPermission(user, 'attendance.snapshots.view');
+  const canSeeNotifications = userHasPermission(user, 'notifications.view');
+  const canSeeAttendance = userHasAnyPermission(user, ['attendance.daily.view', 'attendance.monthly.view', 'attendance.raw.view', 'attendance.quarantine.view']);
+  const canRecompute = userHasPermission(user, 'attendance.recompute');
+  const canSyncDevices = userHasPermission(user, 'devices.sync');
+  const canSeeReports = userHasAnyPermission(user, ['reports.view', 'reports.export']);
+  const admin = isAdminRole(user?.role);
   const queryClient = useQueryClient();
   const today = localDate();
   const [selectedDate, setSelectedDate] = useState(today);
@@ -33,29 +44,34 @@ export function DashboardPage() {
     return localDate(date);
   }), [selectedDate, range]);
 
-  const employees = useQuery({ queryKey: ['dash', 'employees'], queryFn: async () => (await api.get<Page<{ id: string }>>('/employees', { params: { page: 1, pageSize: 1 } })).data });
-  const devices = useQuery({ queryKey: ['dash', 'devices'], queryFn: async () => (await api.get<Page<DeviceRow>>('/devices', { params: { page: 1, pageSize: 100 } })).data });
-  const doors = useQuery({ queryKey: ['dash', 'doors'], queryFn: async () => (await api.get<Door[]>('/doors')).data });
+  const employees = useQuery({ queryKey: ['dash', 'employees'], enabled: canSeeEmployees, queryFn: async () => (await api.get<Page<{ id: string }>>('/employees', { params: { page: 1, pageSize: 1 } })).data });
+  const devices = useQuery({ queryKey: ['dash', 'devices'], enabled: canSeeDevices, queryFn: async () => (await api.get<Page<DeviceRow>>('/devices', { params: { page: 1, pageSize: 100 } })).data });
+  const doors = useQuery({ queryKey: ['dash', 'doors'], enabled: canSeeAccess, queryFn: async () => (await api.get<Door[]>('/doors')).data });
   const attendance = useQuery({
     queryKey: ['dash', 'attendance', days.join()],
     queryFn: async () => (await api.get<AttendanceDashboard>('/attendance/dashboard', { params: { from: days[0], to: selectedDate } })).data
   });
-  const alarms = useQuery({ queryKey: ['dash', 'alarms'], queryFn: async () => (await api.get<Page<Alarm>>('/door-events/alarms', { params: { acknowledged: false, page: 1, pageSize: 5 } })).data });
-  const events = useQuery({ queryKey: ['dash', 'events'], queryFn: async () => (await api.get<Page<DoorEvent>>('/door-events', { params: { page: 1, pageSize: 8 } })).data });
+  const alarms = useQuery({ queryKey: ['dash', 'alarms'], enabled: canSeeAccess, queryFn: async () => (await api.get<Page<Alarm>>('/door-events/alarms', { params: { acknowledged: false, page: 1, pageSize: 5 } })).data });
+  const events = useQuery({ queryKey: ['dash', 'events'], enabled: canSeeAccess, queryFn: async () => (await api.get<Page<DoorEvent>>('/door-events', { params: { page: 1, pageSize: 8 } })).data });
   const latestAttendance = useQuery({
     queryKey: ['dash', 'latest-attendance', selectedDate],
+    enabled: canSeeRaw,
     queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { date: selectedDate, page: 1, pageSize: 1 } })).data
   });
   const fleet = useQuery({ queryKey: ['fleet','dashboard'], enabled: canSeeDevices, refetchInterval: 10000,
     queryFn: async () => (await api.get<{ TotalDevices: number; OnlineDevices: number; OfflineDevices: number; ErrorDevices: number; AuthenticationFailedDevices: number; DisabledDevices: number; ActiveSyncs: number; PendingSyncs: number; PendingRecovery: number; FailedSyncsWeek: number; LastAttendanceSync: string | null }>('/device-control/dashboard')).data });
-  const notifications = useNotifications({ page: 1, pageSize: 5 });
+  const monthly = useQuery({
+    queryKey: ['dash', 'monthly', selectedDate.slice(0, 7)],
+    enabled: canSeeMonthly,
+    queryFn: async () => (await api.get<AttendanceMonthly>('/attendance/monthly', { params: { year: Number(selectedDate.slice(0, 4)), month: Number(selectedDate.slice(5, 7)) } })).data
+  });
+  const notifications = useNotifications({ page: 1, pageSize: 5 }, canSeeNotifications);
   const [previewLog, setPreviewLog] = useState<AttendanceLog | null>(null);
   const [params, setParams] = useSearchParams();
   const linkedId = params.get('attendanceLog');
   const linked = useQuery({ queryKey: ['dash', 'linked-attendance', linkedId], enabled: !!linkedId,
     queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { logId: linkedId, pageSize: 1 } })).data.items[0] });
   const shownLog = linkedId ? linked.data : previewLog;
-  const license = useLicense();
 
   const hubState = useHub<unknown>('/ws/attendance', {
     SnapshotAvailable: () => void queryClient.invalidateQueries({ queryKey: ['dash'] }),
@@ -74,10 +90,11 @@ export function DashboardPage() {
   const early = todaySummary?.total ? todaySummary.earlyDepartures : null;
   const incomplete = todaySummary?.total ? todaySummary.incomplete : null;
   const deviceItems = devices.data?.items ?? [];
-  const error = attendance.error ?? devices.error ?? doors.error ?? alarms.error;
+  const error = attendance.error ?? (canSeeDevices ? devices.error : null) ?? (canSeeAccess ? doors.error : null) ?? (canSeeAccess ? alarms.error : null);
   const trendRows = attendance.data?.days ?? [];
   const byDepartment = (attendance.data?.departments ?? []).slice(0, 5).map((row) => [row.department, { present: row.present, total: row.total }] as const);
   const rate = attendanceRate(todaySummary);
+  const monthlyTotals = monthly.data ? monthlyWorkTotals(monthly.data.rows) : null;
 
   return (
     <div className="space-y-5">
@@ -85,19 +102,18 @@ export function DashboardPage() {
         actions={<>
           <label className="flex items-center gap-2 text-xs font-medium text-slate-500">Date<input aria-label="Dashboard date" type="date" max={today} value={selectedDate} onChange={e => { if (e.target.value) setSelectedDate(e.target.value); }} className="rounded-lg border border-line px-2 py-2 text-sm" /></label>
           <Button variant="secondary" onClick={() => { void queryClient.invalidateQueries(); }}><RefreshCw size={15} />Refresh</Button>
-          <Link to="/attendance" className="ui-button inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-white"><CalendarDays size={15} />Attendance</Link>
+          {canSeeAttendance && <Link to="/attendance" className="ui-button inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-white"><CalendarDays size={15} />Attendance</Link>}
         </>} />
 
       {error && <ErrorState message={getErrorMessage(error)} onRetry={() => void queryClient.invalidateQueries()} />}
-      {license.data?.isReadOnly && <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{license.data.message ?? 'License restricted: management actions are disabled.'}</div>}
 
       <section aria-label="Selected day attendance" className="dashboard-kpis grid gap-3 grid-cols-2 md:grid-cols-3 2xl:grid-cols-6">
-        <Kpi label="Employees" value={employees.data?.total ?? '—'} hint="All directory records" icon={<Users size={18} />} loading={employees.isLoading} tone="blue" />
+        <Kpi label="Employees" value={canSeeEmployees ? (employees.data?.total ?? '—') : '—'} hint={canSeeEmployees ? "All directory records" : "Not assigned"} icon={<Users size={18} />} loading={canSeeEmployees && employees.isLoading} tone="blue" />
         <Kpi label="Present" value={present ?? '—'} hint="Includes late and half-day" icon={<Fingerprint size={18} />} loading={attendance.isLoading} tone="green" />
         <Kpi label="Absent" value={absent ?? '—'} icon={<Users size={18} />} loading={attendance.isLoading} tone="red" />
         <Kpi label="Late" value={late ?? '—'} hint="Recorded late minutes" icon={<AlarmClock size={18} />} loading={attendance.isLoading} tone="amber" />
         <Kpi label="Attendance rate" value={rate === null ? '—' : `${rate}%`} hint="Present / calculated records" tone="blue" loading={attendance.isLoading} />
-        <Kpi label="On leave" value="—" hint="Leave data not configured" tone="slate" />
+        <Kpi label="Early departures" value={early ?? '—'} hint="Recorded early-outs on selected day" icon={<ArrowDownRight size={18} />} loading={attendance.isLoading} tone="slate" />
       </section>
       <section className="grid gap-4 xl:grid-cols-[1.5fr_1fr]">
         <Card>
@@ -118,15 +134,18 @@ export function DashboardPage() {
           <SectionTitle title="Operational health" action={<span className="text-xs text-slate-500">Current status</span>} />
           <div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3">
             {[
-              ['Incomplete punches', incomplete ?? '—'], ['Early departures', early ?? '—'], ['Unresolved alarms', alarms.data?.total ?? '—'],
-              ['Active syncs', fleet.data?.ActiveSyncs ?? '—'], ['Pending recovery', fleet.data?.PendingRecovery ?? '—'], ['Failed syncs · 7d', fleet.data?.FailedSyncsWeek ?? '—'],
-              ['Doors', doors.data?.length ?? '—'], ['Realtime', hubState === 'connected' ? 'Live' : hubState === 'reconnecting' ? 'Reconnecting' : 'Offline'], ['Last attendance sync', fleet.data?.LastAttendanceSync ? formatTime(fleet.data.LastAttendanceSync) : '—']
+              ['Incomplete punches', incomplete ?? '—'], ['Calculated records', todaySummary?.total ?? '—'], ['Unresolved alarms', alarms.data?.total ?? '—'],
+              ['Active syncs', canSeeDevices ? (fleet.data?.ActiveSyncs ?? '—') : '—'], ['Pending recovery', canSeeDevices ? (fleet.data?.PendingRecovery ?? '—') : '—'], ['Failed syncs · 7d', canSeeDevices ? (fleet.data?.FailedSyncsWeek ?? '—') : '—'],
+              ['Doors', canSeeAccess ? (doors.data?.length ?? '—') : '—'], ['Realtime', hubState === 'connected' ? 'Live' : hubState === 'reconnecting' ? 'Reconnecting' : 'Offline'], ['Last attendance sync', canSeeDevices && fleet.data?.LastAttendanceSync ? formatTime(fleet.data.LastAttendanceSync) : '—'],
+              ['Hours logged · month', !canSeeMonthly ? '—' : monthly.isError ? 'Unavailable' : monthlyTotals ? minutesToDuration(monthlyTotals.workMinutes) : '—'],
+              ['Overtime · month', !canSeeMonthly ? '—' : monthly.isError ? 'Unavailable' : monthlyTotals ? minutesToDuration(monthlyTotals.overtimeMinutes) : '—']
             ].map(([label, value]) => <div key={label} className="rounded-lg border border-line p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-base font-semibold text-ink tabular-nums">{value}</p></div>)}
           </div>
+          {canSeeMonthly && monthly.isError && <p className="px-4 pb-4 text-xs text-slate-500">Monthly working-hours summaries are unavailable right now; attendance counts above are unaffected.</p>}
         </Card>
       </section>
 
-      <Card className="overflow-hidden">
+      {canSeeRaw && <Card className="overflow-hidden">
         <SectionTitle title="Latest attendance" action={<span className="text-xs text-slate-500">Latest accepted punch on selected date</span>} />
         {latestAttendance.isLoading ? <div className="p-4"><Skeleton rows={2} /></div>
           : latestAttendance.isError ? <div className="p-4"><ErrorState message={getErrorMessage(latestAttendance.error)} /></div>
@@ -154,10 +173,10 @@ export function DashboardPage() {
               </div>
             );
           })()}
-      </Card>
+      </Card>}
 
       <section className="grid gap-4 xl:grid-cols-2">
-        <Card>
+        {canSeeAccess && <Card>
           <SectionTitle title="Recent access events" action={<Link to="/live" className="text-xs font-semibold text-accent">Live monitor</Link>} />
           {events.isLoading ? <Skeleton rows={4} /> : events.isError ? <div className="p-4"><ErrorState message={getErrorMessage(events.error)} /></div>
             : (events.data?.items.length ?? 0) === 0 ? <EmptyState title="No access events yet" description="Events appear when a device reports them to the worker." /> : (
@@ -172,11 +191,11 @@ export function DashboardPage() {
                 ))}
               </ul>
             )}
-        </Card>
-        <Card>
+        </Card>}
+        {canSeeRaw && <Card>
           <SectionTitle title="Recent punches" action={<Link to="/attendance" className="text-xs font-semibold text-accent">Attendance</Link>} />
-          <RecentPunches date={selectedDate} onPreview={setPreviewLog} canSeeSnapshots={['admin', 'hr'].includes(role)} />
-        </Card>
+          <RecentPunches date={selectedDate} onPreview={setPreviewLog} canSeeSnapshots={canSeeSnapshots} />
+        </Card>}
       </section>
 
       <section className="grid gap-4 xl:grid-cols-2">
@@ -197,7 +216,7 @@ export function DashboardPage() {
             )}
           </Card>
         )}
-        <Card>
+        {canSeeAccess && <Card>
           <SectionTitle title="Active alarms" action={<Link to="/alarms" className="text-xs font-semibold text-accent">Open centre</Link>} />
           {alarms.isLoading ? <Skeleton rows={3} /> : (alarms.data?.items.length ?? 0) === 0 ? <EmptyState title="No unresolved alarms" description="Forced-open and held-open alarms appear here." /> : (
             <ul className="divide-y divide-line">
@@ -211,20 +230,20 @@ export function DashboardPage() {
               ))}
             </ul>
           )}
-        </Card>
+        </Card>}
       </section>
 
-      <Card>
+      {canSeeNotifications && <Card>
         <SectionTitle title="Recent notifications" action={<span className="text-xs text-slate-500">Latest system and device alerts</span>} />
         {notifications.isLoading ? <Skeleton rows={3} /> : notifications.isError ? <ErrorState message={getErrorMessage(notifications.error)} /> : !notifications.data?.items.length ? <EmptyState title="No recent notifications" /> : <ul className="divide-y divide-line">{notifications.data.items.map(item => <li key={item.id} className="flex items-start gap-3 p-4"><StatusBadge status={item.severity === 'critical' ? 'error' : item.severity === 'warning' ? 'warning' : 'info'} label={item.severity} /><div className="min-w-0 flex-1"><p className="font-medium text-ink">{item.title}</p><p className="break-words text-xs text-slate-500">{item.message}</p></div><time className="shrink-0 text-xs text-slate-500">{formatTime(item.createdAt)}</time></li>)}</ul>}
-      </Card>
+      </Card>}
       <Card className="p-4">
         <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-500">
           <span className="font-semibold text-slate-700">Quick actions</span>
-          <Link to="/attendance" className="hover:text-accent">Recompute attendance</Link>
-          {canSeeDevices && <Link to="/device-control" className="hover:text-accent">Sync a device</Link>}
-          <Link to="/alarms" className="hover:text-accent">Resolve alarms</Link>
-          <Link to="/reports" className="hover:text-accent">Export reports</Link>
+          {canRecompute && <Link to="/attendance" className="hover:text-accent">Recompute attendance</Link>}
+          {canSyncDevices && <Link to="/device-control" className="hover:text-accent">Sync a device</Link>}
+          {admin && <Link to="/alarms" className="hover:text-accent">Resolve alarms</Link>}
+          {canSeeReports && <Link to="/reports" className="hover:text-accent">Export reports</Link>}
           <span className="ml-auto flex items-center gap-1"><ArrowDownRight size={13} />Attendance calculations follow installation settings.</span>
         </div>
       </Card>
@@ -237,7 +256,7 @@ export function DashboardPage() {
               {shownLog.employeeHasPhoto && shownLog.employeePhotoUrl
                 ? <ProtectedImage src={shownLog.employeePhotoUrl} alt={shownLog.employeeName ?? 'Employee'} className="max-h-80 w-full rounded-lg object-contain" />
                 : <EmployeeAvatar name={shownLog.employeeName} code={shownLog.employeeCode} className="h-32 w-32 text-3xl" />}
-            {shownLog.snapshotUrl && ['admin','hr'].includes(role) && <div><p className="text-xs font-semibold">Device-captured event snapshot</p><ProtectedImage src={shownLog.snapshotUrl} alt="Device-captured event snapshot" className="max-h-80 w-full rounded-lg object-contain" /></div>}
+            {shownLog.snapshotUrl && canSeeSnapshots && <div><p className="text-xs font-semibold">Device-captured event snapshot</p><ProtectedImage src={shownLog.snapshotUrl} alt="Device-captured event snapshot" className="max-h-80 w-full rounded-lg object-contain" /></div>}
             </div>
             <dl className="space-y-2 text-sm">
               <div><dt className="text-xs text-slate-500">Employee</dt><dd className="font-medium text-ink">{shownLog.employeeName ?? 'Unmatched employee'}</dd></div>
@@ -246,7 +265,7 @@ export function DashboardPage() {
               <div><dt className="text-xs text-slate-500">Device</dt><dd className="font-medium text-ink">{shownLog.deviceName ?? 'Unknown device'}</dd></div>
               <div><dt className="text-xs text-slate-500">Verification method</dt><dd className="font-medium text-ink">{verificationLabel(shownLog.verificationType)}</dd></div>
               <div><dt className="text-xs text-slate-500">Image source</dt><dd className="font-medium text-ink">Employee profile photo</dd></div>
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{shownLog.snapshotUrl ? "Device snapshot is separate from the profile image; physical device compatibility may vary." : "No device-captured image is available. The profile photo is not event evidence."}</p>
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">{shownLog.snapshotUrl && canSeeSnapshots ? "Device snapshot is separate from the profile image; physical device compatibility may vary." : "No authorized device-captured image is available. The profile photo is not event evidence."}</p>
             </dl>
           </div>
         )}

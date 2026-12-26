@@ -38,7 +38,7 @@ public sealed class SessionInvalidationTests
     {
         await using var db = Db();
         var users = Users(db);
-        var created = await users.CreateAsync(new CreateUserRequest { Username = "user1", FullName = "U", Role = "guard", Password = "CorrectHorse9!" }, default);
+        var created = await users.CreateAsync(new CreateUserRequest { Username = "user1", FullName = "U", Role = "user", Password = "CorrectHorse9!" }, default);
         created.IsSuccess.Should().BeTrue();
         var before = (await db.Users.SingleAsync()).TokenVersion;
         (await users.ResetPasswordAsync(created.Value!.Id, new ResetPasswordRequest { NewPassword = "AnotherHorse9!" }, default)).IsSuccess.Should().BeTrue();
@@ -51,9 +51,9 @@ public sealed class SessionInvalidationTests
         await using var db = Db();
         var users = Users(db);
         var admin = await users.CreateAsync(new CreateUserRequest { Username = "admin1", FullName = "A", Role = "admin", Password = "CorrectHorse9!" }, default);
-        var guard = await users.CreateAsync(new CreateUserRequest { Username = "guard1", FullName = "G", Role = "guard", Password = "CorrectHorse9!" }, default);
-        (await users.UpdateAsync(guard.Value!.Id, new UpdateUserRequest { FullName = "G", Role = "guard", IsActive = false }, default)).IsSuccess.Should().BeTrue();
-        (await db.Users.SingleAsync(x => x.Id == guard.Value.Id)).TokenVersion.Should().BeGreaterThan(0);
+        var standardUser = await users.CreateAsync(new CreateUserRequest { Username = "user1", FullName = "G", Role = "user", Password = "CorrectHorse9!" }, default);
+        (await users.UpdateAsync(standardUser.Value!.Id, new UpdateUserRequest { FullName = "G", Role = "user", IsActive = false }, default)).IsSuccess.Should().BeTrue();
+        (await db.Users.SingleAsync(x => x.Id == standardUser.Value!.Id)).TokenVersion.Should().BeGreaterThan(0);
         var lastAdmin = await users.UpdateAsync(admin.Value!.Id, new UpdateUserRequest { FullName = "A", Role = "admin", IsActive = false }, default);
         lastAdmin.IsSuccess.Should().BeFalse();
         lastAdmin.ErrorCode.Should().Be("LAST_ADMIN");

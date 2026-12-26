@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace AttendanceSystem.Api.Controllers;
 
 [ApiController]
-[Authorize]
+[Authorize(Policy = "AdminOnly")]
 [Route("api/v1/access-levels")]
 public sealed class AccessLevelsController(IAccessLevelService accessLevels) : ControllerBase
 {

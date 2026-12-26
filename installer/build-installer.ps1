@@ -6,10 +6,14 @@
 # Required owner verifier:
 #   OWNER_CREDENTIAL_HASH_PATH points to the BCrypt hash created by the software owner.
 $ErrorActionPreference = 'Stop'
-$script:InstallerVersion = '1.2.0'
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Push-Location $root
 try {
+  $packageMetadata = Get-Content 'frontend\package.json' -Raw | ConvertFrom-Json
+  $script:InstallerVersion = [string]$packageMetadata.version
+  if ([string]::IsNullOrWhiteSpace($script:InstallerVersion) -or $script:InstallerVersion -notmatch '^\d+\.\d+\.\d+$') {
+    throw "frontend\package.json has an invalid application version: '$script:InstallerVersion'."
+  }
   if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
     throw 'Inno Setup 6 is required (https://jrsoftware.org/isdl.php). Install it on the build machine only.'
   }
@@ -17,8 +21,27 @@ try {
   $vcRedist = Join-Path $root 'installer\postgres\VC_redist.x64.exe'
   if (-not (Test-Path $pgZip)) { throw "Bundled PostgreSQL payload not found: $pgZip" }
   if (-not (Test-Path $vcRedist)) { throw "Bundled VC++ runtime not found: $vcRedist" }
-  foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\InstallerIntegrity.ps1','installer\windows\InstallerServices.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1')) {
+  foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\InstallerIntegrity.ps1','installer\windows\InstallerServices.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1','installer\windows\Launch-AttendanceSystem.ps1')) {
     if (-not (Test-Path $script)) { throw "Installer helper script is missing: $script" }
+  }
+  $iconPath = 'installer\branding\aaa-logo.ico'
+  $wizardImagePath = 'installer\branding\aaa-logo-256.png'
+  foreach ($brandingFile in @($iconPath, $wizardImagePath)) {
+    if (-not (Test-Path $brandingFile)) { throw "Installer branding asset is missing: $brandingFile" }
+  }
+  $iconBytes = [System.IO.File]::ReadAllBytes((Resolve-Path $iconPath).Path)
+  if ($iconBytes.Length -lt 6 -or [BitConverter]::ToUInt16($iconBytes, 2) -ne 1) { throw 'Installer icon is not a Windows ICO file.' }
+  $iconCount = [int][BitConverter]::ToUInt16($iconBytes, 4)
+  $iconSizes = @()
+  for ($i = 0; $i -lt $iconCount; $i++) {
+    $offset = 6 + ($i * 16)
+    if ($offset + 16 -gt $iconBytes.Length) { throw 'Installer icon directory is truncated.' }
+    $width = [int]$iconBytes[$offset]
+    if ($width -eq 0) { $width = 256 }
+    $iconSizes += $width
+  }
+  foreach ($requiredSize in @(16, 24, 32, 48, 64, 128, 256)) {
+    if ($iconSizes -notcontains $requiredSize) { throw "Installer icon is missing the required $requiredSize x $requiredSize resolution." }
   }
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $pgArchive = [System.IO.Compression.ZipFile]::OpenRead($pgZip)
@@ -127,13 +150,14 @@ try {
   Write-Host 'Compiling installer...'
   $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
   if (Get-Command iscc -ErrorAction SilentlyContinue) { $iscc = 'iscc' }
-  & $iscc 'installer\AttendanceSystem.iss'
+  & $iscc ("/DAppVersion=" + $script:InstallerVersion) 'installer\AttendanceSystem.iss'
   if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 
   $artifact = Join-Path $root 'release\customer\AttendanceSystem-Setup-x64.exe'
   if (-not (Test-Path $artifact)) { throw 'Installer artifact was not produced.' }
   $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($artifact).FileVersion
-  if (([string]$version).Trim() -ne '1.2.0.0') { throw "Installer version is '$version'; expected 1.2.0.0. Refusing to release an unidentifiable build." }
+  $expectedFileVersion = $script:InstallerVersion + '.0'
+  if (([string]$version).Trim() -ne $expectedFileVersion) { throw "Installer version is '$version'; expected $expectedFileVersion. Refusing to release an unidentifiable build." }
   $artifactHash = (Get-FileHash $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
   $artifactLength = (Get-Item $artifact).Length
   $pgHash = (Get-FileHash $pgZip -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -150,7 +174,7 @@ try {
   $manifest = [ordered]@{
     schemaVersion = 1
     product = 'Attendance System'
-    installerVersion = '1.2.0'
+    installerVersion = $script:InstallerVersion
     builtAtUtc = (Get-Date).ToUniversalTime().ToString('o')
     source = [ordered]@{ branch = $sourceBranch; commit = $sourceCommit }
     target = 'win-x64'
@@ -158,9 +182,9 @@ try {
     codeSigning = 'not configured; artifact is unsigned unless the owner signs it and recomputes SHA256SUMS.txt'
     runtime = [ordered]@{ dotnet = 'net8.0 self-contained win-x64'; bundledRuntimeVersion = $bundledRuntimeVersion; dotnetSdk = $dotnetVersion; node = $nodeVersion; nodeRuntimeRequired = $false }
     components = [ordered]@{
-      api = [ordered]@{ version = $apiVersion; installerBundle = '1.2.0'; path = 'Api' }
-      worker = [ordered]@{ version = $workerVersion; installerBundle = '1.2.0'; path = 'Worker' }
-      setup = [ordered]@{ version = $setupVersion; installerBundle = '1.2.0'; path = 'Setup'; customerBuild = $true }
+      api = [ordered]@{ version = $apiVersion; installerBundle = $script:InstallerVersion; path = 'Api' }
+      worker = [ordered]@{ version = $workerVersion; installerBundle = $script:InstallerVersion; path = 'Worker' }
+      setup = [ordered]@{ version = $setupVersion; installerBundle = $script:InstallerVersion; path = 'Setup'; customerBuild = $true }
       frontend = [ordered]@{ path = 'Api/wwwroot'; server = 'same-origin static files' }
     }
     bundledDependencies = [ordered]@{
@@ -169,7 +193,7 @@ try {
       skiaSharp = [ordered]@{ version = '2.88.8'; nativeAssets = @('SkiaSharp.NativeAssets.Win32'); nativeLibrary = 'libSkiaSharp.dll' }
     }
     network = [ordered]@{ defaultBind = '127.0.0.1'; lanExposure = 'explicit installer task only'; databaseBind = '127.0.0.1' }
-    installer = [ordered]@{ path = 'release/customer/AttendanceSystem-Setup-x64.exe'; bytes = $artifactLength; sha256 = $artifactHash; version = '1.2.0.0' }
+    installer = [ordered]@{ path = 'release/customer/AttendanceSystem-Setup-x64.exe'; bytes = $artifactLength; sha256 = $artifactHash; version = ($script:InstallerVersion + '.0') }
     customerPackage = 'generated by windows-installer workflow after acceptance'
     offline = $true
     notices = 'THIRD-PARTY-NOTICES.md'

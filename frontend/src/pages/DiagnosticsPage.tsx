@@ -3,6 +3,8 @@ import { Activity, Database, HardDrive, RadioTower, ShieldCheck, Timer } from 'l
 import { api, getErrorMessage } from '../lib/api';
 import { formatDateTime, formatTime } from '../lib/format';
 import { useHealth } from '../lib/hooks/useHealth';
+import { branding } from '../lib/branding';
+import { appVersion } from '../lib/version';
 import { Card } from '../components/ui/Card';
 import { PageHeader } from '../components/ui/PageHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -23,7 +25,6 @@ export function DiagnosticsPage() {
     queryFn: async () => (await api.get<DeviceSyncStatus>(`/devices/${firstDevice!.id}/sync-status`)).data
   });
 
-  const version = 'unavailable'; // no version endpoint exists yet; labelled honestly rather than guessed
   const lastSync = (devices.data?.items ?? []).reduce<string | null>((latest, device) => {
     if (!device.lastSyncAt) return latest;
     return !latest || new Date(device.lastSyncAt) > new Date(latest) ? device.lastSyncAt : latest;
@@ -48,7 +49,9 @@ export function DiagnosticsPage() {
         <Card>
           <SectionTitle title="Runtime information" />
           <dl className="divide-y divide-line text-sm">
-            <Row label="Application version" value={version === 'unavailable' ? 'Unavailable — no version endpoint' : version} />
+            <Row label="Product name" value={branding.productName} />
+            <Row label="Client brand" value={branding.clientBrand} />
+            <Row label="Application version" value={`v${appVersion}`} />
             <Row label="Worker status" value="Unavailable — worker exposes no status endpoint" />
             <Row label="Realtime connection" value="Reported on the Live monitoring page (per-hub)" />
             <Row label="Realtime transport" value="SignalR over same-origin /ws/*" />
@@ -81,7 +84,7 @@ export function DiagnosticsPage() {
           </div>}
         </Card>
       </div>
-      <p className="text-xs text-slate-500">Unavailable values are intentional: the backend does not expose a worker status, application version, or backup-result endpoint yet, so no healthy state is invented.</p>
+      <p className="text-xs text-slate-500">Unavailable values are intentional: the backend does not expose a worker status or backup-result endpoint yet, so no healthy state is invented.</p>
     </div>
   );
 }

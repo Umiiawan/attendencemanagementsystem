@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 namespace AttendanceSystem.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = "AnyRole")]
+[Authorize(Policy = "AdminOnly")]
 [Route("api/v1/settings")]
 public sealed class SettingsController(ISystemSettingsService settings) : ControllerBase
 {

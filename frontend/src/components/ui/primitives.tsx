@@ -6,7 +6,7 @@ export function Skeleton({ rows = 5 }: { rows?: number }) {
   return (
     <div className="space-y-2 p-2" aria-hidden="true">
       {Array.from({ length: rows }, (_, index) => (
-        <div key={index} className="h-10 animate-pulse rounded-lg bg-slate-100" />
+        <div key={index} className="ui-skeleton h-10 animate-pulse rounded-lg" />
       ))}
     </div>
   );
@@ -34,11 +34,11 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
   );
 }
 
-export function Tooltip({ text, children }: { text: string; children: ReactNode }) {
+export function Tooltip({ text, children, className = '' }: { text: string; children: ReactNode; className?: string }) {
   return (
-    <span className="group relative inline-flex">
+    <span className={`group relative inline-flex ${className}`}>
       {children}
-      <span role="tooltip" className="pointer-events-none absolute left-1/2 top-full z-30 mt-1.5 hidden w-max max-w-64 -translate-x-1/2 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-normal text-white shadow-lg group-hover:block group-focus-within:block">
+      <span role="tooltip" className="ui-tooltip pointer-events-none absolute left-1/2 top-full z-30 mt-1.5 hidden w-max max-w-64 -translate-x-1/2 rounded-lg px-2.5 py-1.5 text-xs font-normal shadow-lg group-hover:block group-focus-within:block">
         {text}
       </span>
     </span>
@@ -55,5 +55,5 @@ export function SectionTitle({ title, action }: { title: string; action?: ReactN
 }
 
 export function Spinner({ label = 'Loading' }: { label?: string }) {
-  return <span role="status" className="inline-flex items-center gap-2 text-sm text-slate-500"><LoaderCircle size={15} className="animate-spin" />{label}…</span>;
+  return <span role="status" className="inline-flex items-center gap-2 text-sm text-slate-500"><LoaderCircle size={15} className="animate-spin text-[color:var(--loading-indicator)]" />{label}…</span>;
 }

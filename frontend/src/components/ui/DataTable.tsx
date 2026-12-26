@@ -15,9 +15,9 @@ export function DataTable<T>({ columns, rows, rowKey, loading, error, onRetry, e
   return (
     <Card className="overflow-hidden">
       <div className="table-scroll overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable data table">
-        <table className="w-full text-left text-sm" style={{ minWidth }}>
+        <table className="ui-table w-full text-left text-sm" style={{ minWidth }}>
           <thead>
-            <tr className="border-b border-line bg-slate-50/70 text-xs tracking-wide text-slate-500">
+            <tr className="border-b border-line text-xs tracking-wide text-slate-500">
               {columns.map((column) => (
                 <th key={column.key} scope="col" className={`px-4 py-2.5 font-semibold ${column.align === 'right' ? 'text-right' : ''} ${column.className ?? ''}`}>{column.header}</th>
               ))}
@@ -25,7 +25,7 @@ export function DataTable<T>({ columns, rows, rowKey, loading, error, onRetry, e
           </thead>
           <tbody className="divide-y divide-line">
             {rows.map((row) => (
-              <tr key={rowKey(row)} className="align-middle hover:bg-slate-50/60">
+              <tr key={rowKey(row)} className="align-middle">
                 {columns.map((column) => (
                   <td key={column.key} className={`px-4 py-3 ${column.align === 'right' ? 'text-right' : ''} ${column.className ?? ''}`}>{column.render(row)}</td>
                 ))}

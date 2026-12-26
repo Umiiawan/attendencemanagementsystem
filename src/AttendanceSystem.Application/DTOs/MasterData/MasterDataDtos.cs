@@ -28,19 +28,23 @@ public sealed record SaveShiftRequest
 }
 
 public sealed record UserDto(Guid Id, string Username, string FullName, string Role, bool IsActive,
-    DateTime? LastLoginAt, DateTime CreatedAt);
+    DateTime? LastLoginAt, DateTime CreatedAt, IReadOnlyList<string> Permissions);
 public sealed record CreateUserRequest
 {
     [Required, StringLength(50, MinimumLength = 3)] public string Username { get; init; } = string.Empty;
     [Required, StringLength(100, MinimumLength = 1)] public string FullName { get; init; } = string.Empty;
-    [Required] public string Role { get; init; } = "guard";
+    [Required] public string Role { get; init; } = "user";
     [Required] public string Password { get; init; } = string.Empty;
+    /// <summary>Explicit permissions for the User role. Ignored for Admin; deny-by-default when omitted.</summary>
+    public IReadOnlyList<string>? Permissions { get; init; }
 }
 public sealed record UpdateUserRequest
 {
     [Required, StringLength(100, MinimumLength = 1)] public string FullName { get; init; } = string.Empty;
-    [Required] public string Role { get; init; } = "guard";
+    [Required] public string Role { get; init; } = "user";
     public bool IsActive { get; init; } = true;
+    /// <summary>Explicit permissions for the User role. Omitted/null preserves existing User permissions.</summary>
+    public IReadOnlyList<string>? Permissions { get; init; }
 }
 public sealed record ResetPasswordRequest
 {
@@ -50,8 +54,7 @@ public sealed record ResetPasswordRequest
 public static class UserRoles
 {
     public const string Admin = "admin";
-    public const string Hr = "hr";
-    public const string Guard = "guard";
-    public static readonly string[] All = [Admin, Hr, Guard];
+    public const string User = "user";
+    public static readonly string[] All = [Admin, User];
     public static string Normalize(string? role) => role?.Trim().ToLowerInvariant() ?? string.Empty;
 }

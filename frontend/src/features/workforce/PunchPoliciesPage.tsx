@@ -23,7 +23,7 @@ const TYPES = [
 const empty = { name: '', type: 'two_punch', duplicateWindowSec: 60, maxPunchesPerDay: '', incompleteHandling: 'mark_incomplete', breakDeductionMin: 0, isDefault: false };
 
 export function PunchPoliciesPage() {
-  const admin = useAuthStore((state) => state.hasRole('admin'));
+  const canManage = useAuthStore((state) => state.hasPermission('punch-policies.manage'));
   const toast = useToast();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -65,7 +65,7 @@ export function PunchPoliciesPage() {
     { key: 'incomplete', header: 'Missing punch', render: (row) => row.incompleteHandling.replace('_', ' ') },
     { key: 'break', header: 'Break deduction', render: (row) => `${row.breakDeductionMin} min` },
     { key: 'default', header: 'Scope', render: (row) => row.isDefault ? <StatusBadge status="active" label="Default" /> : <span className="text-xs text-slate-500">Optional</span> },
-    { key: 'actions', header: '', align: 'right', render: (row) => admin ? (
+    { key: 'actions', header: '', align: 'right', render: (row) => canManage ? (
       <div className="flex justify-end gap-2">
         <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => startEdit(row)}>Edit</Button>
         {!row.isDefault && <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => action.mutate({ path: `/punch-policies/${row.id}/set-default`, method: 'post' })}>Set default</Button>}
@@ -77,7 +77,7 @@ export function PunchPoliciesPage() {
   return (
     <div className="space-y-5">
       <PageHeader title="Punch policies" description="Policies decide how raw punches become work pairs. Assignment order: employee → department → global default."
-        actions={admin ? <Button onClick={startCreate}><Plus size={16} />New policy</Button> : undefined} />
+        actions={canManage ? <Button onClick={startCreate}><Plus size={16} />New policy</Button> : undefined} />
       <Card className="p-4 text-xs text-slate-600">
         <p className="font-semibold text-slate-700">How the current rules affect results</p>
         <ul className="mt-2 grid gap-1 sm:grid-cols-3">

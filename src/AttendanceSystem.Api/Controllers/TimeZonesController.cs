@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AttendanceSystem.Api.Controllers;
-[ApiController,Authorize,Route("api/v1/time-zones")]
+[ApiController,Authorize(Policy = "AdminOnly"),Route("api/v1/time-zones")]
 public sealed class TimeZonesController(ISchedulingService service):ControllerBase
 {
  [HttpGet] public async Task<IActionResult> List(CancellationToken ct)=>Ok(await service.TimeZonesAsync(ct));

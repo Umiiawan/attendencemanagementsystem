@@ -24,7 +24,8 @@ public enum SubscriptionApplyOutcome
     Duplicate,
     InvalidCredential,
     NotConfigured,
-    ClockRollback
+    ClockRollback,
+    AdministratorRequired
 }
 
 public sealed record SubscriptionApplyResult(
@@ -75,6 +76,20 @@ public sealed record OnboardingInfoDto(
     int WarningDays,
     int GraceDays,
     string Message,
+    DTOs.Licensing.VendorContactDto Vendor);
+
+/// <summary>Sanitized first-run/activation state. Subscription dates, counts and status details are absent.</summary>
+public sealed record PublicOnboardingInfoDto(
+    bool RequiresActivation,
+    bool IsReadOnly,
+    bool SubscriptionActive,
+    bool AdminExists,
+    bool SetupCompleted,
+    bool OwnerCredentialConfigured,
+    bool SignupAllowed,
+    string HardwareId,
+    string ProductName,
+    string CompanyName,
     DTOs.Licensing.VendorContactDto Vendor);
 
 public sealed class InitialAdministratorRequest

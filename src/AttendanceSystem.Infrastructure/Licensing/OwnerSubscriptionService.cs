@@ -56,7 +56,18 @@ public sealed class OwnerSubscriptionService(
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         if (db.Database.IsRelational())
+        {
+            // Same lock as both bootstrap paths and account-security mutations; authorization cannot
+            // race administrator creation or deactivation. Acquire it before the subscription lock.
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(526052, 3)", cancellationToken);
             await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(526052, 2)", cancellationToken);
+        }
+        var authorizationRequired = await db.Users.AnyAsync(x => x.Role == "admin", cancellationToken)
+            || await db.InstallationStates.AnyAsync(x => x.Id == 1 && x.BootstrapCompletedAt != null, cancellationToken);
+        if ((actorUserId is null && authorizationRequired) ||
+            (actorUserId is not null && !await db.Users.AnyAsync(x => x.Id == actorUserId && x.Role == "admin" && x.IsActive, cancellationToken)))
+            return new SubscriptionApplyResult(SubscriptionApplyOutcome.AdministratorRequired, null, 0,
+                "Sign in as an administrator to renew the subscription.");
 
         var existingEvent = await db.SubscriptionEvents.AsNoTracking()
             .SingleOrDefaultAsync(x => x.RequestId == requestId, cancellationToken);

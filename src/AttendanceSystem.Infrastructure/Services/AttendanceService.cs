@@ -183,30 +183,10 @@ public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor
         if (year is < 2000 or > 2200) throw new ArgumentOutOfRangeException(nameof(year), "Year is out of range.");
         var rangeStart = new DateOnly(year, month, 1);
         var rangeEnd = rangeStart.AddMonths(1).AddDays(-1);
-        var joined = from s in db.AttendanceSummaries.AsNoTracking()
-                     join e in db.Employees.AsNoTracking() on s.EmployeeId equals e.Id
-                     where s.Date >= rangeStart && s.Date <= rangeEnd
-                     select new { s, e };
-        if (departmentId.HasValue) joined = joined.Where(x => x.e.DepartmentId == departmentId.Value);
-        if (employeeId.HasValue) joined = joined.Where(x => x.e.Id == employeeId.Value);
-        var raw = await joined.Select(x => new MonthlyRow(x.e.Id, x.e.EmpCode, x.e.FullName, x.e.DepartmentId, x.s.Date,
-                x.s.Status, x.s.TotalWorkMinutes, x.s.TotalBreakMinutes, x.s.LateMinutes, x.s.EarlyOutMinutes, x.s.OvertimeMinutes))
+        var aggregates = await MonthlyAttendanceQuery.Create(db, rangeStart, rangeEnd, departmentId, employeeId)
+            .OrderBy(x => x.EmployeeName).ThenBy(x => x.EmployeeCode).ThenBy(x => x.EmployeeId)
             .ToListAsync(cancellationToken);
-
-        var departments = await DepartmentNamesAsync(raw.Select(x => x.DepartmentId), cancellationToken);
-        var rows = raw.GroupBy(x => new { x.EmployeeId, x.EmpCode, x.FullName, x.DepartmentId })
-            .Select(g => new AttendanceMonthlyRowDto(g.Key.EmployeeId, g.Key.EmpCode, g.Key.FullName, g.Key.DepartmentId,
-                g.Key.DepartmentId is Guid id && departments.TryGetValue(id, out var name) ? name : null,
-                g.Count(),
-                g.Count(x => x.Status is AttendanceStatus.Present or AttendanceStatus.Late or AttendanceStatus.HalfDay),
-                g.Count(x => x.Status == AttendanceStatus.Absent),
-                g.Count(x => x.LateMinutes > 0),
-                g.Count(x => x.Status == AttendanceStatus.Incomplete),
-                g.Count(x => x.Status == AttendanceStatus.HalfDay),
-                g.Count(x => x.Status == AttendanceStatus.Holiday),
-                g.Sum(x => x.WorkMinutes), g.Sum(x => x.BreakMinutes),
-                g.Sum(x => x.LateMinutes), g.Sum(x => x.EarlyOutMinutes), g.Sum(x => x.OvertimeMinutes)))
-            .OrderBy(x => x.EmployeeName).ThenBy(x => x.EmployeeCode).ToList();
+        var rows = aggregates.Select(x => x.ToAttendanceRow()).ToList();
         return new AttendanceMonthlyDto(year, month, rows, rows.Count);
     }
 
@@ -272,6 +252,4 @@ public sealed class AttendanceService(AppDbContext db, IPunchProcessor processor
         DateOnly Date, DateTimeOffset? FirstIn, DateTimeOffset? LastOut, int TotalWorkMinutes, int TotalBreakMinutes,
         int LateMinutes, int EarlyOutMinutes, int OvertimeMinutes, string Status);
 
-    private sealed record MonthlyRow(Guid EmployeeId, string EmpCode, string FullName, Guid? DepartmentId, DateOnly Date,
-        string Status, int WorkMinutes, int BreakMinutes, int LateMinutes, int EarlyOutMinutes, int OvertimeMinutes);
 }

@@ -19,3 +19,4 @@ public sealed record ActivationRequestInput
 
 public sealed record ActivationRequestFile(Guid Id, string Hwid, string ProductName, string? CustomerName,
     string? CustomerEmail, DateTimeOffset RequestedAt, string Version);
+public sealed record LicenseAccessStateDto(bool IsRestricted, bool ReportingAvailable, string Message);

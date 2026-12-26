@@ -1,6 +1,6 @@
 # Windows installer source
 
-The Inno Setup script builds the **offline customer installer 1.2.0** for Windows x64. The executable can only be compiled
+The Inno Setup script builds the **AAA Attendance Management System offline customer installer 1.2.0** for Windows x64. The executable can only be compiled
 on Windows with Inno Setup 6. This repository contains the complete source, the offline PostgreSQL/VC++ payloads and
 a GitHub Actions workflow; the executable was not compiled in the macOS build environment.
 
@@ -42,8 +42,9 @@ The build publishes API/Worker/Setup self-contained for `win-x64`, builds the fr
 root, validates the owner hash, writes `publish\api\appsettings.Production.json` with the optional legacy public key
 and branding, stages the owner verifier under `publish\secrets` with SYSTEM/Administrators ACLs, rejects vendor
 tools/private keys/`.lic` files and compiles the installer. It verifies required native files (`libSkiaSharp.dll`,
-PostgreSQL `pg_dump.exe`/`pg_restore.exe`), writes `release\customer\build-manifest.json`, and produces
-`release\customer\SHA256SUMS.txt`.
+PostgreSQL `pg_dump.exe`/`pg_restore.exe`), validates the seven-resolution AAA ICO and launcher, writes
+`release\customer\build-manifest.json`, and produces `release\customer\SHA256SUMS.txt`. The application version is read
+from `frontend/package.json`; the build passes the same value to Inno Setup as `AppVersion`.
 
 ## What the installer does
 
@@ -56,9 +57,13 @@ PostgreSQL `pg_dump.exe`/`pg_restore.exe`), writes `release\customer\build-manif
 - Applies all migrations and default master data.
 - Registers `AttendanceSystemApi` and `AttendanceSystemWorker` as automatic Windows services with restart actions and
   a dependency on PostgreSQL.
-- Chooses a free API port if 5000 is occupied, opens `http://localhost:<port>/onboarding`, and binds the API to
-  `127.0.0.1` by default. The Domain/Private LAN firewall rule and all-interface binding are enabled only when the
-  explicit LAN task is selected.
+- Chooses a free API port if 5000 is occupied, stores the local URL, and binds the API to `127.0.0.1` by default.
+  The Domain/Private LAN firewall rule and all-interface binding are enabled only when the explicit LAN task is selected.
+- Creates a branded **AAA Attendance** desktop shortcut and Start Menu entry. Both use the original AAA ICO and target
+  the installed one-click PowerShell launcher, which starts stopped services, waits for health and opens the configured
+  local URL. The Finish page also offers optional launch.
+- Keeps the installer title **AAA Attendance Setup**, product **AAA Attendance Management System** and client brand
+  **AAA Safety & Security** while preserving the existing AppId, publisher, service and database identifiers.
 - Creates a verified pre-upgrade database backup and manifest before migrations; preserves the database, subscription,
   configuration, secrets, images, logs and backups during repair/upgrade.
 - Preserves `C:\ProgramData\AttendanceSystem` by default during uninstall.

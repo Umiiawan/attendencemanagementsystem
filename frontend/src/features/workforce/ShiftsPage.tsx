@@ -21,7 +21,10 @@ const normalizeTime = (value: string) => (value.length === 5 ? `${value}:00` : v
 const empty = { name: '', startTime: '09:00', endTime: '17:00', graceMinutes: 0, workingDays: [1, 2, 3, 4, 5] as number[], holidayCalendarId: '', breakMinutes: 0, halfDayThresholdMinutes: 0, isActive: true };
 
 export function ShiftsPage() {
-  const admin = useAuthStore((state) => state.hasRole('admin'));
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const canCreate = hasPermission('shifts.create');
+  const canEdit = hasPermission('shifts.edit');
+  const canDelete = hasPermission('shifts.delete');
   const toast = useToast();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -71,16 +74,16 @@ export function ShiftsPage() {
     { key: 'calendar', header: 'Holiday calendar', render: (row) => calendars.data?.find((calendar) => calendar.id === row.holidayCalendarId)?.name ?? '—' },
     { key: 'employees', header: 'Employees', align: 'right', render: (row) => row.employeeCount },
     { key: 'status', header: 'Status', render: (row) => <StatusBadge status={row.isActive ? 'active' : 'disabled'} /> },
-    { key: 'actions', header: '', align: 'right', render: (row) => admin ? (
-      <div className="flex justify-end gap-2"><Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => startEdit(row)}>Edit</Button>
-        <Button variant="ghost" className="px-2.5 py-1.5 text-xs text-rose-700" onClick={() => setDeleting(row)}>Delete</Button></div>
+    { key: 'actions', header: '', align: 'right', render: (row) => (canEdit || canDelete) ? (
+      <div className="flex justify-end gap-2">{canEdit && <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => startEdit(row)}>Edit</Button>}
+        {canDelete && <Button variant="ghost" className="px-2.5 py-1.5 text-xs text-rose-700" onClick={() => setDeleting(row)}>Delete</Button>}</div>
     ) : null }
   ];
 
   return (
     <div className="space-y-5">
       <PageHeader title="Shifts" description="Shift times are wall-clock times in the installation time zone; overnight shifts roll into the next day."
-        actions={admin ? <Button onClick={startCreate}><Plus size={16} />New shift</Button> : undefined} />
+        actions={canCreate ? <Button onClick={startCreate}><Plus size={16} />New shift</Button> : undefined} />
       <DataTable columns={columns} rows={shifts.data ?? []} rowKey={(row) => row.id} loading={shifts.isLoading} minWidth={900}
         error={shifts.isError ? getErrorMessage(shifts.error) : null} onRetry={() => void shifts.refetch()}
         empty={<Card className="p-10 text-center text-sm text-slate-500">No shifts configured. Attendance cannot compute lateness without a shift.</Card>} />

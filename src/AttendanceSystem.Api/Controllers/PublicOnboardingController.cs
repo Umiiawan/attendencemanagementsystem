@@ -2,6 +2,7 @@ using AttendanceSystem.Application.Abstractions;
 using AttendanceSystem.Application.DTOs.Auth;
 using AttendanceSystem.Application.Licensing;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Security;
 using AttendanceSystem.Infrastructure.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -29,12 +30,18 @@ public sealed class PublicOnboardingController(
 
     [HttpGet]
     public async Task<IActionResult> Info(CancellationToken cancellationToken)
-        => Ok(await onboarding.GetInfoAsync(cancellationToken));
+    {
+        if (ForbiddenAuthenticatedUser() is { } forbidden) return forbidden;
+        return Ok(Public(await onboarding.GetInfoAsync(cancellationToken)));
+    }
 
     [HttpPost("activate")]
     [RequestSizeLimit(4_096)]
     public async Task<IActionResult> Activate([FromBody] OwnerCredentialRequest request, CancellationToken cancellationToken)
     {
+        if (ForbiddenAuthenticatedUser() is { } forbidden) return forbidden;
+        if ((await onboarding.GetInfoAsync(cancellationToken)).AdminExists)
+            return AdministratorRequired();
         if (limiter.IsBlocked(ClientIp))
         {
             await AuditAsync("rate-limited", cancellationToken);
@@ -44,6 +51,8 @@ public sealed class PublicOnboardingController(
         var result = await subscriptions.ApplyAsync(request, null, ClientIp, cancellationToken);
         switch (result.Outcome)
         {
+            case SubscriptionApplyOutcome.AdministratorRequired:
+                return AdministratorRequired();
             case SubscriptionApplyOutcome.InvalidCredential:
                 limiter.RegisterFailure(ClientIp);
                 return BadRequest(new ProblemDetails
@@ -60,7 +69,7 @@ public sealed class PublicOnboardingController(
             default:
                 limiter.Reset(ClientIp);
                 logger.LogInformation("Owner activation applied from {Ip} with outcome {Outcome}", ClientIp, result.Outcome);
-                return Ok(await onboarding.GetInfoAsync(cancellationToken));
+                return Ok(Public(await onboarding.GetInfoAsync(cancellationToken)));
         }
     }
 
@@ -68,6 +77,7 @@ public sealed class PublicOnboardingController(
     [RequestSizeLimit(4_096)]
     public async Task<IActionResult> Administrator([FromBody] InitialAdministratorRequest request, CancellationToken cancellationToken)
     {
+        if (ForbiddenAuthenticatedUser() is { } forbidden) return forbidden;
         if (signupLimiter.IsLimited(ClientIp))
         {
             await AuditAsync("signup-rate-limited", cancellationToken);
@@ -121,6 +131,27 @@ public sealed class PublicOnboardingController(
             logger.LogWarning(exception, "Unable to audit activation failure");
         }
     }
+
+    private ObjectResult? ForbiddenAuthenticatedUser()
+        => User.Identity?.IsAuthenticated == true && !UserRoleNames.IsAdmin(User.FindFirst("role")?.Value)
+            ? StatusCode(403, new ProblemDetails { Status = 403, Title = "Administrator role required", Detail = "Only an administrator can access activation and onboarding licensing controls." })
+            : null;
+
+    private static PublicOnboardingInfoDto Public(OnboardingInfoDto info)
+    {
+        // After the one-time administrator exists, do not expose owner-activation or machine details
+        // on the anonymous endpoint; admin licensing surfaces require authentication.
+        if (info.AdminExists)
+            return new PublicOnboardingInfoDto(false, false, false, true, info.SetupCompleted,
+                false, false, string.Empty, info.ProductName, info.CompanyName, info.Vendor);
+        return new PublicOnboardingInfoDto(info.RequiresActivation, info.IsReadOnly, info.SubscriptionActive, info.AdminExists, info.SetupCompleted,
+            info.OwnerCredentialConfigured, info.SignupAllowed, info.HardwareId, info.ProductName, info.CompanyName, info.Vendor);
+    }
+
+    private ObjectResult AdministratorRequired() => StatusCode(403, new ProblemDetails
+    {
+        Status = 403, Title = "Administrator sign-in required", Detail = "Use the administrator renewal screen."
+    });
 
     private ObjectResult TooMany() => StatusCode(429, new ProblemDetails
     {

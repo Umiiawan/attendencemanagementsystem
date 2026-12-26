@@ -1,9 +1,13 @@
-; Attendance System - offline Windows x64 installer (Inno Setup 6)
+; AAA Attendance Management System - offline Windows x64 installer (Inno Setup 6)
 ; Customer installer: bundles the self-contained API/Worker/Setup, the SPA, PostgreSQL 16.16 x64 and the VC++ runtime.
 ; It installs only the BCrypt verifier of the owner activation credential, never the plaintext credential.
-#define AppName "Attendance System"
-#define AppVersion "1.2.0"
+#ifndef AppVersion
+  #error AppVersion must be supplied by installer\build-installer.ps1 from the central frontend version metadata.
+#endif
+#define AppName "AAA Attendance Management System"
+#define AppShortName "AAA Attendance"
 #define AppPublisher "Attendance System"
+#define ClientBrand "AAA Safety & Security"
 #define ApiPort "5000"
 #define PgVersion "16.16"
 
@@ -11,11 +15,11 @@
 AppId={{9C1F0B44-6D2A-4D77-9F4B-2F0C1A6E8D31}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppVerName={#AppName} {#AppVersion}
+AppVerName={#AppShortName} Setup
 AppPublisher={#AppPublisher}
-AppComments=Offline attendance, access control and commercial subscription.
+AppComments={#ClientBrand}. Offline attendance, access control and commercial subscription.
 DefaultDirName=C:\AttendanceSystem
-DefaultGroupName={#AppName}
+DefaultGroupName={#AppShortName}
 OutputDir=..\release\customer
 OutputBaseFilename=AttendanceSystem-Setup-x64
 Compression=lzma2/max
@@ -25,15 +29,19 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 PrivilegesRequired=admin
 WizardStyle=modern
+SetupIconFile=..\installer\branding\aaa-logo.ico
+WizardSmallImageFile=..\installer\branding\aaa-logo-256.png
 DisableProgramGroupPage=no
 UsePreviousAppDir=yes
 CloseApplications=yes
 RestartApplications=no
-UninstallDisplayIcon={app}\Api\AttendanceSystem.Api.exe
+UninstallDisplayIcon={app}\Branding\aaa-logo.ico
 UninstallDisplayName={#AppName} {#AppVersion}
-VersionInfoVersion=1.2.0.0
-VersionInfoProductVersion=1.2.0.0
-VersionInfoDescription=Offline Windows x64 installer
+VersionInfoVersion={#AppVersion}.0
+VersionInfoProductVersion={#AppVersion}.0
+VersionInfoProductName={#AppName}
+VersionInfoCompany={#AppPublisher}
+VersionInfoDescription={#AppShortName} Setup - offline Windows x64 installer
 LicenseFile=..\LICENSE
 InfoBeforeFile=windows\BeforeInstall.txt
 SetupLogging=yes
@@ -42,14 +50,13 @@ Uninstallable=yes
 ; certificate on the Windows build machine. Never place a signing private key in the repository or installer.
 ; Repair/upgrade preserves C:\ProgramData\AttendanceSystem (database, subscription, secrets, logs, backups).
 ; Uninstall preserves the same folder by default.
-; The application starts unactivated; the installation helper opens the owner activation screen.
+; The application starts unactivated; the optional launch action opens the login or owner activation screen.
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
-Name: "firewall"; Description: "Allow LAN browsers to reach the Attendance System (Domain/Private profiles)"; GroupDescription: "Network:"; Flags: checkedonce
+Name: "firewall"; Description: "Allow LAN browsers to reach AAA Attendance (Domain/Private profiles)"; GroupDescription: "Network:"; Flags: checkedonce
 
 [Files]
 ; Self-contained Windows applications (no .NET runtime installation required).
@@ -67,6 +74,9 @@ Source: "..\installer\windows\Install-AttendanceSystem.ps1"; DestDir: "{app}\Ins
 Source: "..\installer\windows\InstallerIntegrity.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
 Source: "..\installer\windows\InstallerServices.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
 Source: "..\installer\windows\Uninstall-AttendanceSystem.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
+Source: "..\installer\windows\Launch-AttendanceSystem.ps1"; DestDir: "{app}\Installer"; Flags: ignoreversion
+Source: "..\installer\branding\aaa-logo.ico"; DestDir: "{app}\Branding"; Flags: ignoreversion
+Source: "..\installer\branding\aaa-logo-256.png"; DestDir: "{app}\Branding"; Flags: ignoreversion
 Source: "..\installer\windows\Prepare-AttendanceSystem.ps1"; Flags: dontcopy
 ; Owner activation verifier only. The plaintext credential is never built or shipped.
 Source: "..\publish\secrets\owner-credential.hash"; DestDir: "{commonappdata}\AttendanceSystem\secrets"; DestName: "owner-credential.hash"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall; Permissions: system-full admins-full
@@ -85,12 +95,12 @@ Source: "..\release\customer\Installation-Guide.pdf"; DestDir: "{app}\Docs"; Fla
 Source: "..\release\customer\Hardware-Compatibility.pdf"; DestDir: "{app}\Docs"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
-; The install script writes the actual URL shortcut after choosing a free API port.
-Name: "{group}\{#AppName}"; Filename: "{app}\AttendanceSystem.url"; WorkingDir: "{app}"
+; Both shortcuts launch the installed helper, which checks the services, waits for health and opens the configured URL.
+Name: "{group}\{#AppShortName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Installer\Launch-AttendanceSystem.ps1"" -InstallUrlFile ""{commonappdata}\AttendanceSystem\install-url.txt"""; WorkingDir: "{app}"; IconFilename: "{app}\Branding\aaa-logo.ico"; IconIndex: 0
 Name: "{group}\Quick start guide"; Filename: "{app}\Docs\Quick-Start-Guide.pdf"
-Name: "{group}\System settings (administrator)"; Filename: "{app}\Setup\AttendanceSystem.Setup.exe"
-Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\AttendanceSystem.url"; Tasks: desktopicon
+Name: "{group}\System settings (administrator)"; Filename: "{app}\Setup\AttendanceSystem.Setup.exe"; IconFilename: "{app}\Branding\aaa-logo.ico"; IconIndex: 0
+Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"; IconFilename: "{app}\Branding\aaa-logo.ico"; IconIndex: 0
+Name: "{autodesktop}\{#AppShortName}"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Installer\Launch-AttendanceSystem.ps1"" -InstallUrlFile ""{commonappdata}\AttendanceSystem\install-url.txt"""; WorkingDir: "{app}"; IconFilename: "{app}\Branding\aaa-logo.ico"; IconIndex: 0
 
 [Dirs]
 Name: "{commonappdata}\AttendanceSystem"; Permissions: system-full admins-full
@@ -99,6 +109,19 @@ Name: "{commonappdata}\AttendanceSystem\config"; Permissions: system-full admins
 Name: "{commonappdata}\AttendanceSystem\logs"; Permissions: system-full admins-full
 Name: "{commonappdata}\AttendanceSystem\backups"; Permissions: system-full admins-full
 Name: "{commonappdata}\AttendanceSystem\PostgreSQL"; Permissions: system-full admins-full
+
+[InstallDelete]
+; Remove legacy installer-owned shortcuts and URL files before replacing them during upgrade or repair.
+Type: files; Name: "{app}\AttendanceSystem.url"
+Type: files; Name: "{autodesktop}\Attendance System.lnk"
+Type: files; Name: "{commonprograms}\Attendance System\Attendance System.lnk"
+Type: files; Name: "{commonprograms}\Attendance System\Quick start guide.lnk"
+Type: files; Name: "{commonprograms}\Attendance System\System settings (administrator).lnk"
+Type: files; Name: "{commonprograms}\Attendance System\Uninstall Attendance System.lnk"
+Type: dirifempty; Name: "{commonprograms}\Attendance System"
+
+[Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Installer\Launch-AttendanceSystem.ps1"" -InstallUrlFile ""{commonappdata}\AttendanceSystem\install-url.txt"""; WorkingDir: "{app}"; Description: "Launch {#AppShortName}"; Flags: postinstall nowait skipifsilent unchecked
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Installer\Uninstall-AttendanceSystem.ps1"" -DataDir ""{commonappdata}\AttendanceSystem"""; Flags: runhidden waituntilterminated
@@ -160,7 +183,6 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Params, ScriptPath, PgZip, VcRedist: String;
   ResultCode: Integer;
-  Launch: String;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -173,6 +195,7 @@ begin
       SuppressibleMsgBox('The installation helper is missing: ' + ScriptPath, mbError, MB_OK, IDOK);
       exit;
     end;
+    WizardForm.StatusLabel.Caption := 'Installing AAA Attendance services, database and application...';
     Params := '-NoProfile -ExecutionPolicy Bypass -File "' + ScriptPath + '"' +
       ' -AppDir "' + ExpandConstant('{app}') + '"' +
       ' -DataDir "' + ExpandConstant('{commonappdata}\AttendanceSystem') + '"' +
@@ -180,11 +203,7 @@ begin
       ' -VcRedist "' + VcRedist + '"';
     if WizardIsTaskSelected('firewall') then
       Params := Params + ' -OpenFirewall';
-    if not WizardSilent then
-      Launch := ' -LaunchBrowser'
-    else
-      Launch := '';
-    Params := Params + Launch;
+    Params := Params + ' -AppVersion {#AppVersion}';
 
     if not Exec(PowerShellPath, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     begin
@@ -201,6 +220,13 @@ begin
         'Correct the reported issue, then run this installer again. Existing data is preserved.', mbError, MB_OK, IDOK);
     end;
   end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpFinished then
+    WizardForm.FinishedLabel.Caption := 'AAA Attendance Management System {#AppVersion} is installed.' + #13#10 +
+      'Customer data, licensing and backups are retained during repair and upgrade. Use the AAA Attendance desktop or Start Menu shortcut to open the application.';
 end;
 
 function GetCustomSetupExitCode: Integer;

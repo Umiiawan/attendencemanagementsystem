@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bell, CheckCheck, CircleAlert } from 'lucide-react';
 import { useAuthStore } from '../../../lib/auth';
+import { userHasAnyPermission, userHasPermission } from '../../../lib/permissions';
 import { api, getErrorMessage } from '../../../lib/api';
 import { formatDateTime, formatRelativeTime } from '../../../lib/format';
 import { Button } from '../../../components/ui/Button';
@@ -21,8 +22,11 @@ export function NotificationFeed() {
   const [deviceId, setDeviceId] = useState('');
   const [unreadOnly, setUnreadOnly] = useState(false);
   const pageSize = 10;
+  const user = useAuthStore(v => v.user);
+  const canReadDevices = userHasAnyPermission(user, ['devices.view', 'devices.sync', 'devices.discovery', 'devices.mapping', 'live.view', 'employees.credentials']);
+  const canReviewDiscovery = userHasPermission(user, 'devices.discovery');
   const notifications = useNotifications({ page, pageSize, severity, deviceId, unreadOnly, category });
-  const devices = useQuery({ queryKey: ['notifications', 'devices'], queryFn: async () => (await api.get<Page<DeviceRow>>('/devices', { params: { page: 1, pageSize: 100 } })).data });
+  const devices = useQuery({ queryKey: ['notifications', 'devices'], enabled: canReadDevices, queryFn: async () => (await api.get<Page<DeviceRow>>('/devices', { params: { page: 1, pageSize: 100 } })).data });
   const admin = useAuthStore(s => s.hasRole("admin"));
   const acknowledge = useAcknowledgeNotification();
   const markRead = useMarkNotificationRead();
@@ -40,10 +44,10 @@ export function NotificationFeed() {
           <option value="warning">Warning</option>
           <option value="info">Info</option>
         </Select>
-        <Select label="Device" value={deviceId} onChange={(event) => changeFilter(() => setDeviceId(event.target.value))}>
+        {canReadDevices && <Select label="Device" value={deviceId} onChange={(event) => changeFilter(() => setDeviceId(event.target.value))}>
           <option value="">All devices</option>
           {(devices.data?.items ?? []).map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
-        </Select>
+        </Select>}
         <div className="flex flex-wrap items-center gap-3 pb-1">
           <Checkbox label="Unread only" checked={unreadOnly} onChange={(value) => changeFilter(() => setUnreadOnly(value))} />
           <Button variant="secondary" className="px-3 py-1.5 text-xs" loading={markAll.isPending}
@@ -77,8 +81,8 @@ export function NotificationFeed() {
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-3">
                       {item.category === 'attendance_snapshot_unavailable' && item.eventId ? <Link to={`/?attendanceLog=${item.eventId}`} className="text-xs font-semibold text-accent">Open attendance record</Link> : item.category === 'discovered_device_approval'
-                        ? <Link to="/network-discovery" className="text-xs font-semibold text-accent">Review discovery</Link>
-                        : item.deviceId && <Link to="/devices" className="text-xs font-semibold text-accent">Open device</Link>}
+                        ? (canReviewDiscovery && <Link to="/network-discovery" className="text-xs font-semibold text-accent">Review discovery</Link>)
+                        : (item.deviceId && canReadDevices && <Link to="/devices" className="text-xs font-semibold text-accent">Open device</Link>)}
                       {item.acknowledgedAt ? <span className="text-xs text-slate-500">Acknowledged {formatRelativeTime(item.acknowledgedAt)}</span> : admin && <Button variant="ghost" className="px-2 py-1 text-xs" loading={acknowledge.isPending} onClick={() => acknowledge.mutate(item.id)}>Acknowledge</Button>}
                       {!item.isRead && (
                         <Button variant="ghost" className="px-2 py-1 text-xs" loading={markRead.isPending} onClick={() => markRead.mutate(item.id)}>

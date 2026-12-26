@@ -64,6 +64,10 @@ function HealthBadge({ device }: { device: Device }) { return <StatusBadge statu
 
 export function DeviceControlCenter() {
   const admin = useAuthStore(s => s.hasRole('admin'));
+  const hasPermission = useAuthStore(s => s.hasPermission);
+  const canSync = hasPermission('devices.sync');
+  const canDiscover = hasPermission('devices.discovery');
+  const canNotify = hasPermission('notifications.view');
   const signalR = useSignalRStore();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -115,17 +119,17 @@ export function DeviceControlCenter() {
     events.forEach(event => connection.on(event, update));
     update();
     return () => events.forEach(event => connection.off(event, update));
-  }, [signalR.connection, signalR.isConnected, signalR.subscribeToNotifications, queryClient]);
+  }, [signalR.connection, signalR.isConnected, signalR.subscribeToNotifications, queryClient, canNotify]);
 
   const d = dashboard.data;
   const tabs: { id: TabId; label: string }[] = [{ id: 'overview', label: 'Overview' }, { id: 'devices', label: 'Devices' },
-    ...(admin ? [{ id: 'discovery' as const, label: 'Discover' }, { id: 'network' as const, label: 'Network' }] : []),
-    { id: 'sync-history', label: 'Sync History' }, { id: 'notifications', label: 'Notifications' }, { id: 'settings', label: 'Settings' }];
+    ...(canDiscover ? [{ id: 'discovery' as const, label: 'Discover' }] : []), ...(admin ? [{ id: 'network' as const, label: 'Network' }] : []),
+    { id: 'sync-history', label: 'Sync History' }, ...(canNotify ? [{ id: 'notifications' as const, label: 'Notifications' }] : []), { id: 'settings', label: 'Settings' }];
   const busy = (row: Device) => row.Busy || (action.isPending && action.variables?.id === row.Id) || schedule.isPending;
   const run = (row: Device, operation: string) => action.mutate({ id: row.Id, operation });
   const actions = (row: Device) => <div className="flex flex-wrap gap-2">
     <Button variant="secondary" onClick={() => setSelected(row.Id)}>Details</Button>
-    {admin && row.CanSync && row.IsEnabled && <Button variant="secondary" disabled={busy(row)} onClick={() => run(row, 'sync')}>{row.LastError ? 'Retry sync' : 'Sync now'}</Button>}
+    {canSync && row.CanSync && row.IsEnabled && <Button variant="secondary" disabled={busy(row)} onClick={() => run(row, 'sync')}>{row.LastError ? 'Retry sync' : 'Sync now'}</Button>}
   </div>;
   const deviceCols = [
     { key: 'name', header: 'Device', render: (row: Device) => <div><strong>{row.Name}</strong><p className="text-xs text-slate-500">{row.Model ?? row.Brand} · {row.MiddlewareDependent ? 'Local middleware' : 'Direct LAN'}</p></div> },
@@ -175,7 +179,7 @@ export function DeviceControlCenter() {
     {tab === 'sync-history' && <Card className="space-y-3 p-4"><div className="flex flex-wrap gap-2"><Button variant={!legacyHistory ? 'primary' : 'secondary'} onClick={() => { setLegacyHistory(false); setHistoryPage(1); }}>Fleet history</Button><Button variant={legacyHistory ? 'primary' : 'secondary'} onClick={() => { setLegacyHistory(true); setHistoryPage(1); }}>Previous history</Button></div>{legacyHistory ? <p className="text-sm text-slate-500">Historical outbox outcomes retained before fleet tracking began. Record counts are unavailable.</p> : <select aria-label="Sync result" className={selectStyle} value={historyFilter} onChange={e => { setHistoryFilter(e.target.value); setHistoryPage(1); }}><option value="">All results</option><option value="true">Completed</option><option value="false">Failed</option></select>}
       {history.isLoading ? <Skeleton rows={5}/> : history.isError ? <ErrorState message={getErrorMessage(history.error)} onRetry={() => void history.refetch()}/> : !history.data?.items.length ? <EmptyState title="No fleet sync history" description="New synchronization runs will be recorded here."/> : <><DataTable rows={history.data.items} rowKey={r => r.Id} columns={[{ key: 'device', header: 'Device', render: r => <button className="text-accent" onClick={() => setSelected(r.DeviceId)}>{r.DeviceName ?? r.DeviceId}</button> }, ...historyColumns]}/><Pagination page={historyPage} pageSize={pageSize} total={history.data.total} onPage={setHistoryPage}/></>}
     </Card>}
-    {tab === 'notifications' && <NotificationFeed/>}
+    {tab === 'notifications' && canNotify && <NotificationFeed/>}
     {tab === 'settings' && <Card className="space-y-4 p-4"><h3 className="font-semibold">Supported adapters</h3>{protocols.isError ? <ErrorState message={getErrorMessage(protocols.error)} onRetry={() => void protocols.refetch()}/> : protocols.isLoading ? <Skeleton rows={3}/> : <div className="grid gap-3 md:grid-cols-2">{protocols.data?.map(p => <Card key={p.Id} className="p-4"><strong>{p.Name}</strong><p className="text-sm text-slate-500">{p.Description}</p><p className="mt-2 text-sm">{p.Capabilities.join(' · ')}</p></Card>)}</div>}<p className="text-sm text-slate-500">eSSL, Realtime, Nitgen and unidentified OEM: pending validated protocol or SDK. Adapter availability does not confirm hardware compatibility.</p></Card>}
     <Drawer open={!!selected} onClose={() => setSelected(null)} title={detail.data?.Device.Name ?? 'Device details'} subtitle="Health, controls and local synchronization">
       {detail.isLoading ? <Skeleton rows={4}/> : detail.isError ? <ErrorState message={getErrorMessage(detail.error)} onRetry={() => void detail.refetch()}/> : detail.data && <DeviceDetails key={detail.data.Device.Id} detail={detail.data} admin={admin} busy={busy(detail.data.Device)} run={operation => run(detail.data!.Device, operation)} cancelSync={() => { const row = detail.data!.Device; if (row.ActiveRunId) cancel.mutate({ id: row.Id, runId: row.ActiveRunId }); }} cancelPending={cancel.isPending} saveSchedule={(enabled, intervalSeconds) => schedule.mutate({ id: detail.data!.Device.Id, enabled, intervalSeconds })}/>}
@@ -184,6 +188,7 @@ export function DeviceControlCenter() {
 }
 
 function DeviceDetails({ detail, admin, busy, run, saveSchedule, cancelSync, cancelPending }: { detail: Detail; admin: boolean; busy: boolean; run: (operation: string) => void; saveSchedule: (enabled: boolean, interval: number) => void; cancelSync: () => void; cancelPending: boolean }) {
+  const canSync = useAuthStore(s => s.hasPermission('devices.sync'));
   const row = detail.Device;
   const [enabled, setEnabled] = useState(row.ScheduledSyncEnabled);
   const [interval, setInterval] = useState(row.SyncIntervalSeconds);
@@ -209,14 +214,14 @@ function DeviceDetails({ detail, admin, busy, run, saveSchedule, cancelSync, can
     {row.LastError && <Card className="border-amber-400 p-3"><strong>{row.LastErrorCode}</strong><p className="text-sm">{row.LastError}</p></Card>}
     <dl className="grid grid-cols-2 gap-3 text-sm">{info.map(([key, val]) => <div key={key}><dt className="text-slate-500">{key}</dt><dd className="break-words font-medium">{val}</dd></div>)}</dl>
     <Card className="p-3"><strong>Adapter capabilities</strong><p className="mt-1 text-sm">{row.Capabilities}</p><p className="mt-2 text-xs text-slate-500">Capability is adapter-level, not proof of physical compatibility. Cancellation stops the local sync job where possible; committed records remain. No physical disconnect command is issued.</p></Card>
-    {admin && <><div className="flex flex-wrap gap-2">
-      {row.CanTest && <><Button disabled={busy} variant="secondary" onClick={() => run('test')}>Test connection</Button>{!row.IsEnabled && <Button disabled={busy} variant="secondary" onClick={() => run('connect')}>Connect and enable</Button>}<Button disabled={busy || !row.IsEnabled} variant="secondary" onClick={() => run('reconnect')}>Reconnect (probe)</Button><Button disabled={busy} variant="secondary" onClick={() => run('diagnostics')}>Refresh diagnostics</Button></>}
-      {row.ActiveRunId && <Button variant="secondary" disabled={row.CancelRequested || cancelPending} onClick={cancelSync}>{row.CancelRequested ? "Cancellation requested" : "Cancel synchronization"}</Button>}
-      {row.CanSync && <Button disabled={busy || !row.IsEnabled} onClick={() => run('sync')}>{row.LastError ? 'Retry synchronization' : 'Sync now'}</Button>}
-      <Button disabled={busy} variant="secondary" onClick={() => run(row.IsEnabled ? 'disconnect' : 'resume')}>{row.IsEnabled ? 'Disconnect collection' : 'Enable device'}</Button>
-      <Button variant="secondary" onClick={exportDiagnostics}>Export diagnostics</Button>
-      {!busy && <Link className="inline-flex items-center rounded-xl border border-line px-4 py-2 text-sm font-semibold text-accent" to={`/devices?edit=${row.Id}`}>Edit configuration</Link>}
-    </div>{row.CanSync && <form className="space-y-3 rounded-xl border border-line p-4" onSubmit={e => { e.preventDefault(); saveSchedule(enabled, interval); }}><h3 className="font-semibold">Synchronization schedule</h3><label className="flex gap-2"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/> Enable scheduled synchronization</label><label className="block text-sm">Polling interval (seconds)<input className={`ml-2 ${inputStyle} w-24`} type="number" min={1} max={3600} required value={interval} onChange={e => setInterval(Number(e.target.value))}/></label><Button type="submit" disabled={busy || interval < 1 || interval > 3600}>Save schedule</Button></form>}</>}
+    {(admin || canSync) && <><div className="flex flex-wrap gap-2">
+      {admin && row.CanTest && <><Button disabled={busy} variant="secondary" onClick={() => run('test')}>Test connection</Button>{!row.IsEnabled && <Button disabled={busy} variant="secondary" onClick={() => run('connect')}>Connect and enable</Button>}<Button disabled={busy || !row.IsEnabled} variant="secondary" onClick={() => run('reconnect')}>Reconnect (probe)</Button><Button disabled={busy} variant="secondary" onClick={() => run('diagnostics')}>Refresh diagnostics</Button></>}
+      {canSync && row.ActiveRunId && <Button variant="secondary" disabled={row.CancelRequested || cancelPending} onClick={cancelSync}>{row.CancelRequested ? "Cancellation requested" : "Cancel synchronization"}</Button>}
+      {canSync && row.CanSync && <Button disabled={busy || !row.IsEnabled} onClick={() => run('sync')}>{row.LastError ? 'Retry synchronization' : 'Sync now'}</Button>}
+      {admin && <Button disabled={busy} variant="secondary" onClick={() => run(row.IsEnabled ? 'disconnect' : 'resume')}>{row.IsEnabled ? 'Disconnect collection' : 'Enable device'}</Button>}
+      {admin && <Button variant="secondary" onClick={exportDiagnostics}>Export diagnostics</Button>}
+      {admin && !busy && <Link className="inline-flex items-center rounded-xl border border-line px-4 py-2 text-sm font-semibold text-accent" to={`/devices?edit=${row.Id}`}>Edit configuration</Link>}
+    </div>{canSync && row.CanSync && <form className="space-y-3 rounded-xl border border-line p-4" onSubmit={e => { e.preventDefault(); saveSchedule(enabled, interval); }}><h3 className="font-semibold">Synchronization schedule</h3><label className="flex gap-2"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)}/> Enable scheduled synchronization</label><label className="block text-sm">Polling interval (seconds)<input className={`ml-2 ${inputStyle} w-24`} type="number" min={1} max={3600} required value={interval} onChange={e => setInterval(Number(e.target.value))}/></label><Button type="submit" disabled={busy || interval < 1 || interval > 3600}>Save schedule</Button></form>}</>}
     <h3 className="font-semibold">Recent connection probes</h3>{detail.HealthHistory.length ? <ul className="divide-y divide-line rounded-xl border border-line">{detail.HealthHistory.map(x => <li key={x.Id} className="flex flex-wrap justify-between gap-2 p-3 text-sm"><span>{x.Action === 'device.diagnostics' ? 'Diagnostics' : x.Action === 'device.connect' ? 'Connect' : x.Action === 'device.reconnect' ? 'Reconnect' : 'Connection test'} · {x.Outcome}</span><span className="text-slate-500">{date(x.CreatedAt)}</span></li>)}</ul> : <p className="text-sm text-slate-500">No recent probes recorded.</p>}
     <h3 className="font-semibold">Recent synchronization history</h3>{detail.SyncHistory.length ? <DataTable rows={detail.SyncHistory} columns={historyColumns} rowKey={r => r.Id}/> : <EmptyState title="No sync runs" description="History begins with the next synchronization."/>}
   </div>;

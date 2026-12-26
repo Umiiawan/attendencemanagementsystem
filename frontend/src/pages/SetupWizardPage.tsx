@@ -164,7 +164,7 @@ export function SetupWizardPage() {
           <ol className="space-y-1">
             {steps.map((name, index) => (
               <li key={name}>
-                <button onClick={() => setStep(index)} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${index === step ? 'bg-blue-50 font-semibold text-accent' : 'text-slate-600 hover:bg-slate-50'}`}>
+                <button onClick={() => setStep(index)} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${index === step ? 'brand-soft font-semibold' : 'text-slate-600 hover:bg-slate-50'}`}>
                   <span className={`grid h-5 w-5 place-items-center rounded-full text-[10px] ${stepDone[name] ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
                     {stepDone[name] ? <Check size={12} /> : index + 1}
                   </span>

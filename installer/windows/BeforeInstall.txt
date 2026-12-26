@@ -1,4 +1,5 @@
-Attendance System - offline Windows installation
+AAA Attendance Management System - offline Windows installation
+AAA Safety & Security client branding
 
 This installer is fully offline. It bundles the self-contained API, Worker and Setup applications, the browser
 application, PostgreSQL 16.16 for Windows x64, the Microsoft Visual C++ runtime and the commercial licensing
@@ -14,8 +15,9 @@ The installer will:
 - generate unique database and JWT secrets and protect them under C:\ProgramData\AttendanceSystem;
 - register and start the PostgreSQL, API and Worker services with automatic startup;
 - keep the API on localhost by default; LAN browsers are enabled only if you explicitly select the LAN task;
-- open the owner activation screen when installation finishes;
-- preserve the database, subscription, employee photos, attendance snapshots, protected secrets and backups during repair or upgrade;
+- open the owner activation screen or login screen from the optional launch action;
+- create a branded AAA Attendance desktop shortcut and Start Menu entry using the installed one-click launcher;
+- preserve the database, raw punches and quarantine history, device configurations and mappings, employee photos, users/permissions, licensing, audit records, subscriptions, protected secrets and backups during repair or upgrade;
 - preserve C:\ProgramData\AttendanceSystem by default during uninstall.
 
 Do not run this installer without administrator rights. Do not install over a running service from a different

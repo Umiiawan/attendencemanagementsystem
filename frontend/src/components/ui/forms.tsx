@@ -1,20 +1,22 @@
-import type { ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import { useId, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 
-export function Field({ label, children, hint, error, required }: { label: string; children: ReactNode; hint?: string; error?: string; required?: boolean }) {
+export function Field({ label, children, hint, error, required, htmlFor }: { label: string; children: ReactNode; hint?: string; error?: string; required?: boolean; htmlFor: string }) {
   return (
-    <label className="block space-y-1.5">
-      <span className="text-sm font-medium text-slate-700">{label}{required && <span className="text-rose-600"> *</span>}</span>
+    <div className="block space-y-1.5">
+      <label htmlFor={htmlFor} className="text-sm font-medium text-slate-700">{label}{required && <span className="text-rose-600"> *</span>}</label>
       {children}
       {error ? <span role="alert" className="block text-xs text-rose-600">{error}</span>
         : hint ? <span className="block text-xs text-slate-500">{hint}</span> : null}
-    </label>
+    </div>
   );
 }
 
 export function Select({ label, children, hint, error, className = '', ...props }: SelectHTMLAttributes<HTMLSelectElement> & { label: string; hint?: string; error?: string }) {
+  const generated = useId();
+  const id = props.id ?? generated;
   return (
-    <Field label={label} hint={hint} error={error}>
-      <select {...props} aria-invalid={error ? true : undefined} className={`w-full rounded-lg border border-line bg-white px-3 py-2.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100 ${className}`}>
+    <Field label={label} hint={hint} error={error} htmlFor={id}>
+      <select {...props} id={id} aria-invalid={error ? true : undefined} className={`ui-input w-full rounded-lg border px-3 py-2.5 text-sm ${className}`}>
         {children}
       </select>
     </Field>
@@ -22,9 +24,11 @@ export function Select({ label, children, hint, error, className = '', ...props 
 }
 
 export function Textarea({ label, hint, error, className = '', ...props }: TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string; hint?: string; error?: string }) {
+  const generated = useId();
+  const id = props.id ?? generated;
   return (
-    <Field label={label} hint={hint} error={error}>
-      <textarea {...props} aria-invalid={error ? true : undefined} className={`w-full rounded-lg border border-line bg-white px-3.5 py-2.5 text-sm text-ink focus:border-accent focus:outline-none focus:ring-4 focus:ring-blue-100 ${className}`} />
+    <Field label={label} hint={hint} error={error} htmlFor={id}>
+      <textarea {...props} id={id} aria-invalid={error ? true : undefined} className={`ui-input w-full rounded-lg border px-3.5 py-2.5 text-sm ${className}`} />
     </Field>
   );
 }
@@ -33,7 +37,7 @@ export function Checkbox({ label, checked, onChange, disabled }: { label: string
   return (
     <label className={`flex items-center gap-2 text-sm ${disabled ? 'text-slate-400' : 'text-slate-700'}`}>
       <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)}
-        className="h-4 w-4 rounded border-slate-300 text-accent focus:ring-2 focus:ring-blue-200" />
+        className="ui-checkbox h-4 w-4 rounded border border-line" />
       {label}
     </label>
   );

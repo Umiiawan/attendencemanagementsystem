@@ -2,10 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarClock, X } from 'lucide-react';
 import { useLicense } from '../hooks/useLicense';
+import { useAuthStore } from '../../../lib/auth';
+import { isAdminRole } from '../../../lib/permissions';
 
 /** 15-day warning and dismissible grace-period banner. Expired installations are routed by LicenseGate. */
 export function SubscriptionBanner() {
-  const license = useLicense();
+  const user = useAuthStore((state) => state.user);
+  const admin = isAdminRole(user?.role);
+  const license = useLicense(admin);
   const status = license.data;
   const [dismissed, setDismissed] = useState(false);
   const dismissKey = status?.expiresAt ? `attendance.grace.dismissed.${status.expiresAt}` : 'attendance.grace.dismissed';
@@ -15,7 +19,7 @@ export function SubscriptionBanner() {
     setDismissed(window.sessionStorage.getItem(dismissKey) === '1');
   }, [dismissKey]);
 
-  if (!status) return null;
+  if (!admin || !status) return null;
   const warning = status.status === 'Active' && status.daysRemaining <= (status.warningDays ?? 15);
   const grace = status.status === 'Grace';
   if (!warning && !grace) return null;

@@ -18,7 +18,7 @@ import type { Page } from '../../lib/types';
 import type { EmployeeDto } from '../employees/types';
 
 export function AccessLevelsPage() {
-  const admin = useAuthStore((state) => state.hasRole('admin', 'hr'));
+  const admin = useAuthStore((state) => state.hasRole('admin'));
   const toast = useToast();
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<AccessLevel | null>(null);

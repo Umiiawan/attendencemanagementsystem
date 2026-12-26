@@ -11,6 +11,7 @@ using AttendanceSystem.Application.Common.Network;
 using AttendanceSystem.Application.Common.Network.Discovery;
 using AttendanceSystem.Application.DTOs.Devices;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -18,7 +19,7 @@ namespace AttendanceSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/v1/devices/discovery")]
-[Authorize(Policy = "AdminOnly")]
+[Authorize]
 public class DeviceDiscoveryController : ControllerBase
 {
     private static readonly HashSet<int> IdentificationPorts = new(BoundedNetworkDiscovery.DefaultPorts);
@@ -55,11 +56,11 @@ public class DeviceDiscoveryController : ControllerBase
         _devices = devices;
     }
 
-    [HttpGet("settings")]
+    [HttpGet("settings"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public async Task<IActionResult> GetSettings(CancellationToken cancellationToken)
         => Ok(await _settings.GetAsync(cancellationToken));
 
-    [HttpPut("settings")]
+    [HttpPut("settings"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> SaveSettings([FromBody] SaveDiscoverySettingsRequest request, CancellationToken cancellationToken)
     {
         try
@@ -72,14 +73,14 @@ public class DeviceDiscoveryController : ControllerBase
         }
     }
 
-    [HttpGet("interfaces")]
+    [HttpGet("interfaces"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public IActionResult GetNetworkInterfaces()
     {
         var interfaces = _interfaceMonitor.GetActiveInterfaces().Where(i => i.CanDiscover).Select(ToView);
         return Ok(interfaces);
     }
 
-    [HttpPost("scan")]
+    [HttpPost("scan"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public async Task<IActionResult> StartScan([FromBody] StartScanRequest request, CancellationToken cancellationToken)
     {
         var settings = await _settings.GetAsync(cancellationToken);
@@ -96,14 +97,14 @@ public class DeviceDiscoveryController : ControllerBase
         return result.Success ? Ok(result) : BadRequest(result.Message);
     }
 
-    [HttpPost("cancel")]
+    [HttpPost("cancel"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public async Task<IActionResult> CancelScan(CancellationToken cancellationToken)
     {
         await _coordinator.CancelScanAsync();
         return Ok();
     }
 
-    [HttpGet("status")]
+    [HttpGet("status"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public IActionResult GetScanStatus()
     {
         var status = _coordinator.GetScanStatus();
@@ -116,7 +117,7 @@ public class DeviceDiscoveryController : ControllerBase
         });
     }
 
-    [HttpGet("results")]
+    [HttpGet("results"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public IActionResult GetScanResults()
     {
         var results = _coordinator.GetScanResults().Select(candidate => new NetworkCandidateView(
@@ -133,7 +134,7 @@ public class DeviceDiscoveryController : ControllerBase
     /// (private/link-local, inside the selected interface's subnet), never scans public ranges, and
     /// never guesses credentials. Follow-up adapters are limited to registered, documented protocol providers.
     /// </summary>
-    [HttpPost("identify")]
+    [HttpPost("identify"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public async Task<IActionResult> Identify([FromBody] IdentifyDeviceRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Address) || !IPAddress.TryParse(request.Address, out var address)
@@ -204,7 +205,7 @@ public class DeviceDiscoveryController : ControllerBase
     /// across credential submissions, and returns no credentials. Registration still uses the existing
     /// authorized device workflow.
     /// </summary>
-    [HttpPost("authenticate")]
+    [HttpPost("authenticate"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public async Task<IActionResult> Authenticate([FromBody] AuthenticateDeviceRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Address) || !IPAddress.TryParse(request.Address, out var address)
@@ -269,7 +270,7 @@ public class DeviceDiscoveryController : ControllerBase
     }
 
     /// <summary>Administrator approval with a fresh read-only protocol check before secure credential storage.</summary>
-    [HttpPost("register-verified")]
+    [HttpPost("register-verified"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> RegisterVerified([FromBody] VerifiedRegistrationRequest request, CancellationToken cancellationToken)
     {
         if (!request.Approved || request.Device is null)
@@ -364,7 +365,7 @@ public class DeviceDiscoveryController : ControllerBase
         fingerprint.Stage.ToString());
 
     /// <summary>Administrator-controlled offline MAC OUI database import (validated CSV, bounded size, local only).</summary>
-    [HttpPost("oui")]
+    [HttpPost("oui"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> ImportMacOui(IFormFile? file, CancellationToken cancellationToken)
     {
         if (file is null || file.Length == 0)
@@ -385,7 +386,7 @@ public class DeviceDiscoveryController : ControllerBase
         }
     }
 
-    [HttpGet("oui")]
+    [HttpGet("oui"), Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public IActionResult GetMacOuiStatus() => Ok(new { count = _macOui.Count });
 
     private static bool IsWithinInterface(NetworkInterfaceInfo info, IPAddress address)

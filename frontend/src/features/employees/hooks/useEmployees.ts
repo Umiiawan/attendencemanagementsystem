@@ -39,8 +39,8 @@ export async function removeEmployeePhoto(id: string) {
   await api.delete(`/employees/${id}/photo`);
 }
 
-export function useAccessLevels() {
-  return useQuery({ queryKey: ['access-levels', 'options'], queryFn: async () => (await api.get<AccessLevelDto[]>('/access-levels')).data });
+export function useAccessLevels(enabled = true) {
+  return useQuery({ queryKey: ['access-levels', 'options'], enabled, queryFn: async () => (await api.get<AccessLevelDto[]>('/access-levels')).data });
 }
 
 export function useEmployeeCredentials(id: string | null) {

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using AttendanceSystem.Realtime.Events;
+using AttendanceSystem.Application.Security;
 
 namespace AttendanceSystem.Realtime.Hubs;
 
@@ -24,9 +25,10 @@ public interface IDeviceStatusClient
     Task DeviceNotificationCreated(DeviceNotificationCreatedEvent @event);
 }
 
-[Authorize(Policy = "AnyRole")]
+[Authorize]
 public sealed class DeviceStatusHub : RoleGroupHub<IDeviceStatusClient>
 {
+    [Authorize(Policy = PermissionPolicies.NotificationsView)]
     public async Task SubscribeToDevice(Guid deviceId)
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, $"device:{deviceId}");
@@ -37,6 +39,7 @@ public sealed class DeviceStatusHub : RoleGroupHub<IDeviceStatusClient>
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, $"device:{deviceId}");
     }
 
+    [Authorize(Policy = PermissionPolicies.DevicesDiscovery)]
     public async Task SubscribeToDiscovery()
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, "discovery");
@@ -47,6 +50,7 @@ public sealed class DeviceStatusHub : RoleGroupHub<IDeviceStatusClient>
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, "discovery");
     }
 
+    [Authorize(Policy = PermissionPolicies.NotificationsView)]
     public async Task SubscribeToNotifications()
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, "notifications");

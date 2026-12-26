@@ -1,38 +1,60 @@
-using System.Collections.Concurrent;
-
 namespace AttendanceSystem.Infrastructure.Security;
 
-/// <summary>
-/// In-memory login throttle. Blocks a username+IP pair after repeated failures for a cool-down window.
-/// Restarting the API clears the counters; this is a brute-force brake, not a distributed account lockout.
-/// </summary>
+/// <summary>Bounded, atomic, process-local admission throttle. Reservations occur before password verification.</summary>
 public sealed class LoginAttemptLimiter
 {
-    private sealed record Attempt(int Failures, DateTimeOffset LastFailure);
-
+    private sealed record Attempt(int Count, DateTimeOffset Expires);
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
-    private static readonly int MaxFailures = 5;
-    private readonly ConcurrentDictionary<string, Attempt> _attempts = new(StringComparer.OrdinalIgnoreCase);
+    private const int Capacity = 10_000;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Attempt> _attempts = new(StringComparer.OrdinalIgnoreCase);
 
+    public bool TryBeginAttempt(string username, string? ip)
+    {
+        lock (_gate)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var keys = Keys(username, ip);
+            if (_attempts.Count >= Capacity - keys.Length)
+                foreach (var stale in _attempts.Where(x => x.Value.Expires <= now).Select(x => x.Key).ToArray())
+                    _attempts.Remove(stale);
+            if (_attempts.Count + keys.Count(k => !_attempts.ContainsKey(k.Key)) > Capacity ||
+                keys.Any(k => Count(k.Key, now) >= k.Limit)) return false;
+            foreach (var k in keys) Increment(k.Key, now);
+            return true;
+        }
+    }
+
+    // Compatibility inspection used by existing fixtures; production admission is atomic above.
     public bool IsBlocked(string username, string? ip)
     {
-        var key = Key(username, ip);
-        if (!_attempts.TryGetValue(key, out var attempt)) return false;
-        if (DateTimeOffset.UtcNow - attempt.LastFailure > Window) { _attempts.TryRemove(key, out _); return false; }
-        return attempt.Failures >= MaxFailures;
+        lock (_gate)
+        {
+            var now = DateTimeOffset.UtcNow;
+            return Keys(username, ip).Any(k => Count(k.Key, now) >= k.Limit);
+        }
     }
 
-    public void RegisterFailure(string username, string? ip)
+    public void RegisterFailure(string username, string? ip) => TryBeginAttempt(username, ip);
+
+    public void Reset(string username, string? ip)
     {
-        var key = Key(username, ip);
-        _attempts.AddOrUpdate(key, _ => new Attempt(1, DateTimeOffset.UtcNow),
-            (_, current) => new Attempt(current.Failures + 1, DateTimeOffset.UtcNow));
-        if (_attempts.Count > 10_000)
-            foreach (var stale in _attempts.Where(x => DateTimeOffset.UtcNow - x.Value.LastFailure > Window).Take(1000).Select(x => x.Key).ToArray())
-                _attempts.TryRemove(stale, out _);
+        lock (_gate) _attempts.Remove(Keys(username, ip)[0].Key);
     }
 
-    public void Reset(string username, string? ip) => _attempts.TryRemove(Key(username, ip), out _);
+    private int Count(string key, DateTimeOffset now) =>
+        _attempts.TryGetValue(key, out var value) && value.Expires > now ? value.Count : 0;
 
-    private static string Key(string username, string? ip) => $"{username.Trim().ToLowerInvariant()}|{ip ?? "unknown"}";
+    private void Increment(string key, DateTimeOffset now)
+    {
+        var count = Count(key, now);
+        _attempts[key] = new Attempt(count + 1, count == 0 ? now.Add(Window) : _attempts[key].Expires);
+    }
+
+    private static (string Key, int Limit)[] Keys(string username, string? ip)
+    {
+        var user = username.Trim().ToLowerInvariant();
+        var address = ip ?? "unknown";
+        return [($"pair:{user.Length}:{user}:{address}", 5), ($"account:{user}", 20), ($"ip:{address}", 50)];
+    }
 }

@@ -15,8 +15,10 @@ export interface VendorContact {
 export interface ActivationInfo extends LicenseStatus {
   hardwareId: string; productName: string; requiresActivation: boolean; vendor: VendorContact;
 }
+export interface LicenseAccessState { isRestricted: boolean; reportingAvailable: boolean; message: string }
 export interface LicenseHistory {id:string;hwid:string;issuedAt:string;expiresAt:string;status:string;activatedAt:string;productName?:string|null;validityStart?:string|null;customerName?:string|null}
-export function useLicense(){return useQuery({queryKey:['license','status'],queryFn:async()=> (await api.get<LicenseStatus>('/license/status')).data,refetchInterval:60_000})}
+export function useLicense(enabled = true){return useQuery({queryKey:['license','status'],queryFn:async()=> (await api.get<LicenseStatus>('/license/status')).data,refetchInterval:60_000,enabled})}
+export function useLicenseAccess(){return useQuery({queryKey:['license','access-state'],queryFn:async()=> (await api.get<LicenseAccessState>('/license/access-state')).data,refetchInterval:60_000})}
 export function usePublicLicense(){return useQuery({queryKey:['license','public'],queryFn:async()=> (await api.get<ActivationInfo>('/public/license')).data,refetchInterval:30_000,retry:1})}
 export function useHardwareId(){return useQuery({queryKey:['license','hwid'],queryFn:async()=> (await api.get<{hardwareId:string}>('/license/hwid')).data.hardwareId})}
 export function useLicenseHistory(){return useQuery({queryKey:['license','history'],queryFn:async()=> (await api.get<LicenseHistory[]>('/license/history')).data})}

@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using AttendanceSystem.Application.DTOs.Devices;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Security;
 using AttendanceSystem.DAL;
 using AttendanceSystem.Infrastructure.Persistence;
 using AttendanceSystem.Infrastructure.Services;
@@ -13,12 +14,12 @@ using Microsoft.EntityFrameworkCore;
 namespace AttendanceSystem.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = "AnyRole")]
+[Authorize]
 [Route("api/v1/device-control")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class DeviceControlController(AppDbContext db, IDeviceService devices, IDeviceDriverFactory factory) : ControllerBase
 {
-    [HttpGet("dashboard")]
+    [HttpGet("dashboard"), Authorize(Policy = PermissionPolicies.DeviceRead)]
     public async Task<IActionResult> GetDashboard(CancellationToken ct)
     {
         var fleet = await db.Devices.AsNoTracking().ToListAsync(ct);
@@ -53,7 +54,7 @@ public sealed class DeviceControlController(AppDbContext db, IDeviceService devi
         });
     }
 
-    [HttpGet("devices")]
+    [HttpGet("devices"), Authorize(Policy = PermissionPolicies.DeviceRead)]
     public async Task<IActionResult> GetDevices([FromQuery, Range(1, int.MaxValue)] int page = 1,
         [FromQuery, Range(1, 100)] int pageSize = 25, [FromQuery, StringLength(50)] string? brand = null,
         [FromQuery, StringLength(20)] string? status = null, [FromQuery, StringLength(50)] string? protocol = null,
@@ -115,7 +116,7 @@ public sealed class DeviceControlController(AppDbContext db, IDeviceService devi
         };
     }
 
-    [HttpGet("devices/{id:guid}")]
+    [HttpGet("devices/{id:guid}"), Authorize(Policy = PermissionPolicies.DeviceRead)]
     public async Task<IActionResult> GetDevice(Guid id, CancellationToken ct)
     {
         var device = await db.Devices.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
@@ -154,7 +155,7 @@ public sealed class DeviceControlController(AppDbContext db, IDeviceService devi
             Recovery = FleetHealth.Recovery(FleetHealth.Error(device), device.Brand), MiddlewareDependent = FleetHealth.IsMiddleware(device.Brand) });
     }
 
-    [HttpGet("sync-history")]
+    [HttpGet("sync-history"), Authorize(Policy = PermissionPolicies.DeviceRead)]
     public async Task<IActionResult> GetSyncHistory([FromQuery, Range(1, int.MaxValue)] int page = 1,
         [FromQuery, Range(1, 100)] int pageSize = 25, [FromQuery] bool? succeeded = null, CancellationToken ct = default)
     {
@@ -169,7 +170,7 @@ public sealed class DeviceControlController(AppDbContext db, IDeviceService devi
         return Pascal(new { items = runs.Select(x => History(x, active, names.GetValueOrDefault(x.DeviceId))), total, page, pageSize });
     }
 
-    [HttpGet("legacy-sync-history")]
+    [HttpGet("legacy-sync-history"), Authorize(Policy = PermissionPolicies.DeviceRead)]
     public async Task<IActionResult> LegacyHistory([FromQuery, Range(1, int.MaxValue)] int page = 1,
         [FromQuery, Range(1, 100)] int pageSize = 25, CancellationToken ct = default)
     {
@@ -201,14 +202,14 @@ public sealed class DeviceControlController(AppDbContext db, IDeviceService devi
         DurationMs = x.CompletedAt is { } completed ? (long?)(completed - x.StartedAt).TotalMilliseconds : null
     };
 
-    [HttpPost("devices/{id:guid}/sync"), Authorize(Policy = "AdminOnly")]
+    [HttpPost("devices/{id:guid}/sync"), Authorize(Policy = PermissionPolicies.DevicesSync)]
     public async Task<IActionResult> SyncNow(Guid id, CancellationToken ct)
     {
         var result = await devices.SyncNowAsync(id, ct);
         return result.IsSuccess ? Pascal(result.Value) : Fail(result.Error, result.ErrorCode);
     }
 
-    [HttpPost("devices/{id:guid}/sync-runs/{runId:guid}/cancel"), Authorize(Policy = "AdminOnly")]
+    [HttpPost("devices/{id:guid}/sync-runs/{runId:guid}/cancel"), Authorize(Policy = PermissionPolicies.DevicesSync)]
     public async Task<IActionResult> Cancel(Guid id, Guid runId, CancellationToken ct)
     {
         var active = await DeviceFleetOperation.ActiveKeysAsync(db, ct, synchronization: true);
@@ -266,14 +267,14 @@ public sealed class DeviceControlController(AppDbContext db, IDeviceService devi
         return result.IsSuccess ? Pascal(result.Value) : Fail(result.Error, result.ErrorCode);
     }
 
-    [HttpPut("devices/{id:guid}/schedule"), Authorize(Policy = "AdminOnly")]
+    [HttpPut("devices/{id:guid}/schedule"), Authorize(Policy = PermissionPolicies.DevicesSync)]
     public async Task<IActionResult> Schedule(Guid id, SetDeviceScheduleRequest request, CancellationToken ct)
     {
         var result = await devices.SetScheduleAsync(id, request.Enabled, request.IntervalSeconds, ct);
         return result.IsSuccess ? Pascal(result.Value) : Fail(result.Error, result.ErrorCode);
     }
 
-    [HttpGet("supported-protocols")]
+    [HttpGet("supported-protocols"), Authorize(Policy = PermissionPolicies.DeviceRead)]
     public IActionResult GetSupportedProtocols()
     {
         var adapters = new[] { ("zkteco", "ZKTeco TCP", "Direct LAN"), ("hikvision", "Hikvision ISAPI", "Direct LAN"),

@@ -129,8 +129,7 @@ public sealed class OnboardingService(
         if (string.IsNullOrWhiteSpace(request.Username) || request.Username.Trim().Length > 50
             || !System.Text.RegularExpressions.Regex.IsMatch(request.Username.Trim(), "^[A-Za-z0-9._-]+$"))
             throw new InitialAdministratorValidationException("Username must be 1-50 characters and use letters, digits, dots, underscores or hyphens.");
-        if (request.Password.Length < 12 || !request.Password.Any(char.IsUpper) || !request.Password.Any(char.IsLower)
-            || !request.Password.Any(char.IsDigit) || !request.Password.Any(c => !char.IsLetterOrDigit(c)))
-            throw new InitialAdministratorValidationException("Password must be at least 12 characters and contain upper case, lower case, a number, and a symbol.");
+        if (PasswordPolicy.Validate(request.Password) is { } error)
+            throw new InitialAdministratorValidationException(error);
     }
 }

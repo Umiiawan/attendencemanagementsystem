@@ -1,5 +1,10 @@
+using System.Security.Claims;
 using System.Text;
+using AttendanceSystem.Api.Extensions;
+using AttendanceSystem.Application.Security;
+using AttendanceSystem.Infrastructure.Security;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.IdentityModel.Tokens;
 
 namespace AttendanceSystem.Api.Extensions;
@@ -101,18 +106,38 @@ public static class AuthExtensions
                                 .Where(candidate => candidate.Id == userId),
                             context.HttpContext.RequestAborted);
                         if (user is null || !user.IsActive || user.TokenVersion != tokenVersion)
+                        {
                             context.Fail("Session is no longer valid. Sign in again.");
+                            return;
+                        }
+
+                        // Authorization claims are never trusted blindly: they must still match the stored
+                        // role and explicit permissions. Permission/role changes also bump TokenVersion.
+                        var roleClaim = context.Principal?.FindFirst("role")?.Value;
+                        var tokenPermissions = (context.Principal?.FindAll("perm") ?? Enumerable.Empty<Claim>()).Select(claim => claim.Value);
+                        if (!SessionValidation.ClaimsMatchCurrentUser(user, roleClaim, tokenPermissions))
+                            context.Fail("Session permissions changed. Sign in again.");
                     }
                 };
             });
 
         services.AddAuthorization(options =>
         {
-            options.AddPolicy("AdminOnly", policy => policy.RequireRole("admin"));
-            options.AddPolicy("AdminOrHr", policy => policy.RequireRole("admin", "hr"));
-            options.AddPolicy("AdminOrGuard", policy => policy.RequireRole("admin", "guard"));
-            options.AddPolicy("AnyRole", policy => policy.RequireRole("admin", "hr", "guard"));
+            options.FallbackPolicy = new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build();
+            options.AddPolicy("AdminOnly", policy => policy.RequireRole(UserRoleNames.Admin));
+            foreach (var permission in AppPermissions.All)
+                options.AddPolicy(AppPermissions.PolicyName(permission), policy => policy.Requirements.Add(new PermissionRequirement(permission)));
+            foreach (var (name, permissions) in PermissionPolicies.AnyOfPolicies)
+                options.AddPolicy(name, policy => policy.Requirements.Add(new AnyPermissionRequirement(permissions)));
+            foreach (var (name, permissions) in PermissionPolicies.AllOfPolicies)
+                options.AddPolicy(name, policy =>
+                {
+                    foreach (var permission in permissions)
+                        policy.Requirements.Add(new PermissionRequirement(permission));
+                });
         });
+        services.AddSingleton<IAuthorizationHandler, PermissionAuthorizationHandler>();
+        services.AddSingleton<IAuthorizationHandler, AnyPermissionAuthorizationHandler>();
 
         return services;
     }

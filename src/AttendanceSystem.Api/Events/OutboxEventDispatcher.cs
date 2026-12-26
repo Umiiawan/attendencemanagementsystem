@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AttendanceSystem.Application.DTOs.Attendance;
 using AttendanceSystem.Application.DTOs.Events;
+using AttendanceSystem.Application.Security;
 using AttendanceSystem.Infrastructure.Persistence;
 using AttendanceSystem.Realtime.Events;
 using AttendanceSystem.Realtime.Hubs;
@@ -89,71 +90,67 @@ public sealed class OutboxEventDispatcher(
             case "AttendancePunchReceived":
             {
                 var payload = Deserialize<AttendanceLogDto>(item.Payload) with { EventId = item.Id };
-                await attendance.Clients.Group("admin").PunchReceived(payload);
-                await attendance.Clients.Group("hr").PunchReceived(payload);
+                await attendance.Clients.Group(AppPermissions.GroupName(AppPermissions.AttendanceRawView)).PunchReceived(payload);
+                await attendance.Clients.Group(AppPermissions.GroupName(AppPermissions.LiveView)).PunchReceived(payload);
                 break;
             }
             case "AttendanceSnapshotAvailable":
             {
                 var payload = Deserialize<SnapshotPayload>(item.Payload);
-                await attendance.Clients.Group("admin").SnapshotAvailable(payload.AttendanceLogId, item.Id);
-                await attendance.Clients.Group("hr").SnapshotAvailable(payload.AttendanceLogId, item.Id);
+                await attendance.Clients.Group(AppPermissions.GroupName(AppPermissions.AttendanceSnapshotsView)).SnapshotAvailable(payload.AttendanceLogId, item.Id);
                 break;
             }
             case "AttendanceSummaryUpdated":
             {
                 var payload = Deserialize<SummaryPayload>(item.Payload);
-                await attendance.Clients.Group("admin").SummaryUpdated(payload.EmployeeId, payload.Date, item.Id);
-                await attendance.Clients.Group("hr").SummaryUpdated(payload.EmployeeId, payload.Date, item.Id);
+                await attendance.Clients.Group(AppPermissions.GroupName(AppPermissions.AttendanceDailyView)).SummaryUpdated(payload.EmployeeId, payload.Date, item.Id);
+                await attendance.Clients.Group(AppPermissions.GroupName(AppPermissions.AttendanceMonthlyView)).SummaryUpdated(payload.EmployeeId, payload.Date, item.Id);
                 break;
             }
             case "DoorEventReceived":
             {
                 var payload = Deserialize<DoorEventDto>(item.Payload) with { EventId = item.Id };
-                await doors.Clients.Group("admin").DoorEventReceived(payload);
-                await doors.Clients.Group("guard").DoorEventReceived(payload);
+                await doors.Clients.Group(AppPermissions.GroupName(AppPermissions.LiveView)).DoorEventReceived(payload);
                 break;
             }
             case "AlarmRaised":
             {
                 var payload = Deserialize<AlarmDto>(item.Payload) with { EventId = item.Id };
-                await doors.Clients.Group("admin").AlarmRaised(payload);
-                await doors.Clients.Group("guard").AlarmRaised(payload);
+                await doors.Clients.Group(AppPermissions.GroupName(AppPermissions.LiveView)).AlarmRaised(payload);
                 break;
             }
             case "DoorStatusChanged":
             {
                 var payload = Deserialize<DoorStatusPayload>(item.Payload);
-                await doors.Clients.Group("admin").DoorStatusChanged(payload.DoorId, payload.Status, item.Id);
-                await doors.Clients.Group("guard").DoorStatusChanged(payload.DoorId, payload.Status, item.Id);
+                await doors.Clients.Group(AppPermissions.GroupName(AppPermissions.LiveView)).DoorStatusChanged(payload.DoorId, payload.Status, item.Id);
                 break;
             }
             case "DeviceStatusChanged":
             {
                 var payload = Deserialize<DeviceStatusPayload>(item.Payload);
-                foreach (var role in new[] { "admin", "hr", "guard" })
-                    await devices.Clients.Group(role).DeviceStatusChanged(payload.DeviceId, payload.Status, item.Id);
+                foreach (var group in DeviceEventGroups())
+                    await devices.Clients.Group(group).DeviceStatusChanged(payload.DeviceId, payload.Status, item.Id);
                 break;
             }
             case "DeviceSynchronizationStarted":
             {
                 var payload = Deserialize<DeviceSynchronizationStartedEvent>(item.Payload) with { EventId = item.Id };
-                foreach (var role in new[] { "admin", "hr", "guard" })
-                    await devices.Clients.Group(role).DeviceSynchronizationStarted(payload);
+                foreach (var group in DeviceEventGroups())
+                    await devices.Clients.Group(group).DeviceSynchronizationStarted(payload);
                 break;
             }
             case "DeviceSynchronizationCompleted":
             {
                 var payload = Deserialize<DeviceSynchronizationCompletedEvent>(item.Payload) with { EventId = item.Id };
-                foreach (var role in new[] { "admin", "hr", "guard" })
-                    await devices.Clients.Group(role).DeviceSynchronizationCompleted(payload);
+                foreach (var group in DeviceEventGroups())
+                    await devices.Clients.Group(group).DeviceSynchronizationCompleted(payload);
                 break;
             }
             case "DeviceSynchronizationFailed":
             {
                 var payload = Deserialize<DeviceSynchronizationFailedEvent>(item.Payload) with { EventId = item.Id };
-                foreach (var role in new[] { "admin", "hr", "guard" })
-                    await devices.Clients.Group(role).DeviceSynchronizationFailed(payload);
+                foreach (var group in DeviceEventGroups())
+                    await devices.Clients.Group(group).DeviceSynchronizationFailed(payload);
                 break;
             }
             case "DeviceNotificationCreated":
@@ -167,8 +164,8 @@ public sealed class OutboxEventDispatcher(
             case "DeviceError":
             {
                 var payload = Deserialize<DeviceErrorPayload>(item.Payload);
-                await devices.Clients.Group("admin").DeviceError(payload.DeviceId, payload.Message, item.Id);
-                await devices.Clients.Group("guard").DeviceError(payload.DeviceId, payload.Message, item.Id);
+                await devices.Clients.Group(AppPermissions.GroupName(AppPermissions.DevicesView)).DeviceError(payload.DeviceId, payload.Message, item.Id);
+                await devices.Clients.Group(AppPermissions.GroupName(AppPermissions.DevicesSync)).DeviceError(payload.DeviceId, payload.Message, item.Id);
                 break;
             }
             case "LicenseStatusChanged":
@@ -190,6 +187,10 @@ public sealed class OutboxEventDispatcher(
         if (deleted > 0) logger.LogInformation("Removed {OutboxEventCount} processed outbox events older than {Cutoff}", deleted, cutoff);
         _lastCleanup = now;
     }
+
+    private static IEnumerable<string> DeviceEventGroups()
+        => [AppPermissions.GroupName(AppPermissions.DevicesView), AppPermissions.GroupName(AppPermissions.DevicesSync),
+            AppPermissions.GroupName(AppPermissions.DevicesDiscovery), AppPermissions.GroupName(AppPermissions.LiveView)];
 
     private static T Deserialize<T>(string payload) where T : class
         => JsonSerializer.Deserialize<T>(payload, JsonOptions) ?? throw new InvalidDataException("Outbox payload is empty or invalid.");

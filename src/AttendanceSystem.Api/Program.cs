@@ -10,7 +10,7 @@ using Serilog;
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseWindowsService();
 
-builder.WebHost.UseUrls(builder.Configuration["ASPNETCORE_URLS"] ?? "http://0.0.0.0:5000");
+builder.WebHost.UseUrls(builder.Configuration["ASPNETCORE_URLS"] ?? "http://127.0.0.1:5000");
 
 builder.Host.UseSerilog((context, services, configuration) =>
     configuration.ReadFrom.Configuration(context.Configuration)
@@ -91,9 +91,6 @@ if (app.Configuration.GetValue<bool>("Https:Redirect"))
 
 app.UseCors();
 app.UseResponseCompression();
-app.UseAuthentication();
-app.UseAuthorization();
-app.UseMiddleware<LicenseGuardMiddleware>();
 // Serve the SPA from wwwroot in production, or directly from frontend/dist during development.
 var spaRoot = Path.Combine(app.Environment.ContentRootPath, "wwwroot");
 if (!File.Exists(Path.Combine(spaRoot, "index.html")))
@@ -108,11 +105,15 @@ if (Directory.Exists(spaRoot))
     app.UseStaticFiles(new StaticFileOptions { FileProvider = files });
 }
 
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseMiddleware<LicenseGuardMiddleware>();
+
 app.MapControllers();
 app.MapHub<AttendanceHub>("/ws/attendance");
 app.MapHub<DoorEventsHub>("/ws/doors");
 app.MapHub<DeviceStatusHub>("/ws/devices");
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health").AllowAnonymous();
 
 // SPA fallback: client routes only. API, health and realtime paths are never rewritten.
 app.MapFallback(async context =>
@@ -131,7 +132,7 @@ app.MapFallback(async context =>
     }
     context.Response.ContentType = "text/html";
     await context.Response.SendFileAsync(index);
-});
+}).AllowAnonymous();
 
 app.Run();
 

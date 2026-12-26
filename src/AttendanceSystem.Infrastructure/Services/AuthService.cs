@@ -4,9 +4,10 @@ using System.Text;
 using AttendanceSystem.Application.Abstractions;
 using AttendanceSystem.Application.Common;
 using AttendanceSystem.Application.DTOs.Auth;
-using AttendanceSystem.Application.Licensing;
+using AttendanceSystem.Application.Security;
 using AttendanceSystem.Application.Services;
 using AttendanceSystem.Infrastructure.Persistence;
+using AttendanceSystem.Infrastructure.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -21,7 +22,6 @@ public sealed class AuthService : IAuthService
     private readonly IPasswordHasher _passwordHasher;
     private readonly IConfiguration _configuration;
     private readonly IHttpContextAccessor _httpContextAccessor;
-    private readonly ILicenseService _license;
     private readonly ILogger<AuthService> _logger;
 
     public AuthService(
@@ -29,14 +29,12 @@ public sealed class AuthService : IAuthService
         IPasswordHasher passwordHasher,
         IConfiguration configuration,
         IHttpContextAccessor httpContextAccessor,
-        ILicenseService license,
         ILogger<AuthService> logger)
     {
         _dbContext = dbContext;
         _passwordHasher = passwordHasher;
         _configuration = configuration;
         _httpContextAccessor = httpContextAccessor;
-        _license = license;
         _logger = logger;
     }
 
@@ -61,14 +59,16 @@ public sealed class AuthService : IAuthService
         var expiryMinutes = _configuration.GetValue<int>("Jwt:ExpiryMinutes");
         var expiresAt = DateTime.UtcNow.AddMinutes(expiryMinutes);
 
-        var claims = new[]
+        var permissions = user.Role == UserRoleNames.Admin ? [] : AppPermissions.ParseStored(user.PermissionsJson);
+        var claims = new List<Claim>
         {
-            new Claim("sub", user.Id.ToString()),
-            new Claim("name", user.Username),
-            new Claim("role", user.Role),
-            new Claim("jti", Guid.NewGuid().ToString()),
-            new Claim("tv", user.TokenVersion.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            new("sub", user.Id.ToString()),
+            new("name", user.Username),
+            new("role", user.Role),
+            new("jti", Guid.NewGuid().ToString()),
+            new("tv", user.TokenVersion.ToString(System.Globalization.CultureInfo.InvariantCulture))
         };
+        claims.AddRange(permissions.Select(permission => new Claim("perm", permission)));
         var credentials = new SigningCredentials(
             new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)),
             SecurityAlgorithms.HmacSha256);
@@ -82,17 +82,12 @@ public sealed class AuthService : IAuthService
         user.LastLoginAt = DateTime.UtcNow;
         await _dbContext.SaveChangesAsync(cancellationToken);
 
-        // Subscription state is verified on the backend as part of login; the client routes expired users to
-        // the renewal screen without ever returning the owner credential.
-        var status = await _license.GetStatusAsync(cancellationToken);
-        var summary = new LoginLicenseSummary(status.Status, status.DaysRemaining, status.IsReadOnly,
-            status.IsExpired, status.InGrace, status.RequiresActivation, status.ExpiresAt, status.WarningDays,
-            status.GraceDays, status.Message);
+        // Licensing state is deliberately not part of the login response; authorized administrators read it
+        // from the admin-only license endpoints after authentication.
         var response = new LoginResponse(
             new JwtSecurityTokenHandler().WriteToken(token),
             expiresAt,
-            ToUserDto(user),
-            summary);
+            ToUserDto(user));
         return Result<LoginResponse>.Ok(response);
     }
 
@@ -121,6 +116,7 @@ public sealed class AuthService : IAuthService
             return Result.Fail("Authenticated user identity is missing.");
         }
 
+        await using var transaction = await UserMutationLock.AcquireAsync(_dbContext, cancellationToken);
         var user = await _dbContext.Users.SingleOrDefaultAsync(
             candidate => candidate.Id == userId && candidate.IsActive,
             cancellationToken);
@@ -129,17 +125,33 @@ public sealed class AuthService : IAuthService
             return Result.Fail("Current password is incorrect.");
         }
 
-        if (request.NewPassword.Length < 8)
-        {
-            return Result.Fail("New password must be at least 8 characters long.");
-        }
+        if (PasswordPolicy.Validate(request.NewPassword) is { } passwordError)
+            return Result.Fail(passwordError);
 
         user.PasswordHash = _passwordHasher.Hash(request.NewPassword);
         user.TokenVersion++;
         await _dbContext.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return Result.Ok();
+    }
+
+    // Account-wide revocation intentionally reuses existing durable TokenVersion (no session schema migration).
+    public async Task<Result> LogoutAsync(CancellationToken cancellationToken)
+    {
+        var principal = _httpContextAccessor.HttpContext?.User;
+        if (!Guid.TryParse(principal?.FindFirstValue("sub"), out var id) ||
+            !int.TryParse(principal?.FindFirstValue("tv"), out var version))
+            return Result.Fail("Authenticated session identity is missing.");
+        await using var transaction = await UserMutationLock.AcquireAsync(_dbContext, cancellationToken);
+        var user = await _dbContext.Users.SingleOrDefaultAsync(x => x.Id == id && x.IsActive, cancellationToken);
+        if (user is null || user.TokenVersion != version) return Result.Fail("Session is no longer valid.");
+        user.TokenVersion++;
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return Result.Ok();
     }
 
     private static UserDto ToUserDto(AppUser user)
-        => new(user.Id, user.Username, user.Role, user.FullName);
+        => new(user.Id, user.Username, user.Role, user.FullName,
+            user.Role == UserRoleNames.Admin ? [] : AppPermissions.ParseStored(user.PermissionsJson));
 }

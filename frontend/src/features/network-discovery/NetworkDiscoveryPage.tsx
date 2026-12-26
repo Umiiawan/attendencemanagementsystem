@@ -100,6 +100,7 @@ function identificationBadge(state: string) {
 
 export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean }) {
   const admin = useAuthStore((s) => s.hasRole('admin'));
+  const canDiscover = useAuthStore((s) => s.hasPermission('devices.discovery'));
   const toast = useToast();
   const interfaces = useNetworkInterfaces();
   const status = useScanStatus();
@@ -347,7 +348,7 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
         <SectionTitle title="Discovery scan" action={<span className="text-xs text-slate-500">{isScanning ? 'Scanning is in progress' : `${candidates.length} candidate(s)`}</span>} />
         <div className="space-y-4 p-4">
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={scan} disabled={!admin || isScanning || startScan.isPending || saveSettings.isPending || selectedLive.length === 0 || !!draft || !settings.data}><Radar size={15} />{isScanning ? 'Scanning…' : 'Scan devices'}</Button>
+            <Button onClick={scan} disabled={!canDiscover || isScanning || startScan.isPending || saveSettings.isPending || selectedLive.length === 0 || !!draft || !settings.data}><Radar size={15} />{isScanning ? 'Scanning…' : 'Scan devices'}</Button>
             {isScanning && <Button variant="secondary" loading={cancelScan.isPending} onClick={() => cancelScan.mutate(undefined)}>Cancel scan</Button>}
             <span className="text-xs text-slate-500">Selected interfaces: {selectedLive.length}{draft ? " · Unsaved — save settings before scanning" : " · Saved"}</span>
             <select
@@ -408,14 +409,14 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
                               <Button variant="secondary" className="px-2 py-1 text-xs" title="Read-only protocol identification (ZKTeco / Hikvision)" onClick={() => identifyCandidate(c)} loading={identifyingAddress === c.address} disabled={!c.interface?.id || !c.observedOpenPorts?.length}>
                                 <Radar size={13} />{fingerprint ? 'Retry' : 'Identify'}
                               </Button>
-                              <Button variant="secondary" className="px-2 py-1 text-xs" title="Network reachability check — not protocol verification" onClick={() => verifyCandidate(c)} loading={verifyingAddress === c.address} disabled={!c.interface?.id}>
+                              {admin && <Button variant="secondary" className="px-2 py-1 text-xs" title="Network reachability check — not protocol verification" onClick={() => verifyCandidate(c)} loading={verifyingAddress === c.address} disabled={!c.interface?.id}>
                                 <ShieldCheck size={13} />Check
-                              </Button>
+                              </Button>}
                               {c.observedOpenPorts?.includes(4370) && <>
                                 <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => openAuthenticate(c, 'zkteco', 4370)}>Verify TCP</Button>
                                 <Button variant="secondary" className="px-2 py-1 text-xs" onClick={() => openAuthenticate(c, 'zkteco-udp', 4370)}>Try UDP diagnostic</Button>
                               </>}
-                              <Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.observedOpenPorts?.includes(4370) ? 4370 : c.port ?? ''}&protocol=${encodeURIComponent(c.observedOpenPorts?.includes(4370) ? 'zkteco-tcp' : c.protocol ?? '')}`} className="text-xs font-semibold text-accent" title="Manual registration — does not verify protocol compatibility">Register manually</Link>
+                              {admin && (<Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.observedOpenPorts?.includes(4370) ? 4370 : c.port ?? ''}&protocol=${encodeURIComponent(c.observedOpenPorts?.includes(4370) ? 'zkteco-tcp' : c.protocol ?? '')}`} className="text-xs font-semibold text-accent" title="Manual registration — does not verify protocol compatibility">Register manually</Link>)}
                             </div>
                             {identifyingAddress === c.address && (
                               <div className="mt-1 text-left text-xs text-slate-500">Identification in progress: collecting evidence and verifying protocols…</div>
@@ -445,11 +446,10 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
                                           {options.length === 1 ? 'Authenticate' : `Authenticate (${item.source})`}
                                         </button>
                                       ))}
-                                    {' '}|{' '}
-                                    <Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.observedOpenPorts?.includes(4370) ? 4370 : c.port ?? ''}&protocol=${encodeURIComponent(c.observedOpenPorts?.includes(4370) ? 'zkteco-tcp' : c.protocol ?? '')}`} className="font-semibold text-accent">Manual registration</Link>
+                                    {admin && <>{' '}|{' '}<Link to={`/devices?ip=${encodeURIComponent(c.address)}&port=${c.observedOpenPorts?.includes(4370) ? 4370 : c.port ?? ''}&protocol=${encodeURIComponent(c.observedOpenPorts?.includes(4370) ? 'zkteco-tcp' : c.protocol ?? '')}`} className="font-semibold text-accent">Manual registration</Link></>}
                                   </div>
                                 )}
-                                {fingerprint.state === 'ProtocolVerified' && fingerprint.detectedProtocols.length === 1 &&
+                                {admin && fingerprint.state === 'ProtocolVerified' && fingerprint.detectedProtocols.length === 1 &&
                                   (fingerprint.capabilities.includes('attendance-retrieval:adapter-supported') || fingerprint.capabilities.includes('access-event-retrieval:adapter-supported')) && (
                                   <button type="button" className="mt-1 font-semibold text-accent"
                                     onClick={() => openVerifiedRegistration(c, fingerprint.detectedProtocols[0], fingerprint.model ?? '', false, fingerprint.evidence.find(e => e.source === fingerprint.detectedProtocols[0] && e.kind === 'Verified')?.port)}>
@@ -496,7 +496,7 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
         </div>
       </Card>
 
-      <Card>
+      {admin && <Card>
         <SectionTitle title="Network diagnostics" />
         <div className="space-y-3 p-4">
           <div className="flex flex-wrap items-end gap-2">
@@ -512,7 +512,7 @@ export function NetworkDiscoveryPage({ embedded = false }: { embedded?: boolean 
             </div>
           )}
         </div>
-      </Card>
+      </Card>}
 
       <Modal open={Boolean(authTarget)} onClose={closeAuthenticate} title="Authenticate device">
         {authTarget && (

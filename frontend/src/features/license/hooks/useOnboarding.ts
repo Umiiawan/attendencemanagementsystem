@@ -3,16 +3,13 @@ import { api } from '../../../lib/api';
 import type { AuthUser } from '../../../lib/auth';
 
 export interface OnboardingInfo {
-  status: string; daysRemaining: number; isReadOnly: boolean;
-  expiresAt: string | null; graceEndsAt: string | null;
-  requiresActivation: boolean; inGrace: boolean; subscriptionActive: boolean;
+  requiresActivation: boolean; isReadOnly: boolean; subscriptionActive: boolean;
   adminExists: boolean; setupCompleted: boolean; ownerCredentialConfigured: boolean; signupAllowed: boolean;
-  hardwareId: string; productName: string; companyName: string; warningDays: number; graceDays: number;
-  message: string;
+  hardwareId: string; productName: string; companyName: string;
   vendor: { providerName: string; supportEmail: string | null; supportPhone: string | null; whatsApp: string | null; website: string | null; renewalInstructions: string | null };
 }
 
-export interface LoginResult { token: string; expiresAt: string; user: AuthUser; license?: { status: string; daysRemaining: number; isReadOnly: boolean; isExpired: boolean; inGrace: boolean; requiresActivation: boolean; expiresAt: string | null; warningDays: number; graceDays: number; message: string | null } | null }
+export interface LoginResult { token: string; expiresAt: string; user: AuthUser }
 
 export function useOnboarding() {
   return useQuery({ queryKey: ['onboarding'], queryFn: async () => (await api.get<OnboardingInfo>('/public/onboarding')).data, retry: 1 });

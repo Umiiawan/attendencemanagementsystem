@@ -1,1 +1,39 @@
-<!doctype html><html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="theme-color" content="#f4f6fa"/><title>Attendance System</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#F4F4F5" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/branding/aaa-favicon-32.png" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <title>AAA Attendance Management System</title>
+  <script src="/theme-init.js"></script>
+  <style>
+    :root { --boot-bg: #F4F4F5; --boot-fg: #141414; --boot-muted: #52525B; --boot-border: #E4E4E7; }
+    :root[data-theme="dark"] { --boot-bg: #101010; --boot-fg: #F4F4F5; --boot-muted: #B4B4BC; --boot-border: #333333; }
+    html { background: var(--boot-bg); color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+    body { margin: 0; background: var(--boot-bg); color: var(--boot-fg); }
+    .boot-screen { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .35rem; padding: 2rem; text-align: center; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+    .boot-logo { width: 88px; height: 88px; object-fit: contain; background: #FFFFFF; border: 1px solid var(--boot-border); border-radius: 18px; padding: 6px; box-sizing: border-box; }
+    .boot-product { margin: 1rem 0 0; font-size: 1rem; font-weight: 700; letter-spacing: -.01em; }
+    .boot-brand { margin: 0; font-size: .72rem; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--boot-muted); }
+    .boot-loader { width: 22px; height: 22px; margin-top: 1rem; border: 2px solid var(--boot-border); border-top-color: #E30613; border-radius: 999px; animation: boot-spin .9s linear infinite; }
+    @keyframes boot-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .boot-loader { animation: none; } }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <div class="boot-screen" role="status" aria-label="Loading AAA Attendance Management System">
+      <img class="boot-logo" src="/branding/aaa-logo-128.png" width="88" height="88" alt="" />
+      <p class="boot-product">AAA Attendance Management System</p>
+      <p class="boot-brand">AAA Safety &amp; Security</p>
+      <span class="boot-loader" aria-hidden="true"></span>
+    </div>
+  </div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

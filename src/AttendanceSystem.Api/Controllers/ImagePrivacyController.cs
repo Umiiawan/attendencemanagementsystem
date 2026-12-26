@@ -1,11 +1,12 @@
 using AttendanceSystem.Application.DTOs.Images;
+using AttendanceSystem.Application.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AttendanceSystem.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = "AnyRole")]
+[Authorize]
 [Route("api/v1/image-privacy")]
 public sealed class ImagePrivacyController(
     IImagePrivacySettingsService settings,
@@ -22,7 +23,7 @@ public sealed class ImagePrivacyController(
         return Ok(await settings.SaveAsync(request, cancellationToken));
     }
 
-    [HttpGet("snapshots/{id:guid}"), Authorize(Policy = "AdminOrHr")]
+    [HttpGet("snapshots/{id:guid}"), Authorize(Policy = PermissionPolicies.AttendanceSnapshotsView)]
     public async Task<IActionResult> GetSnapshot(Guid id, CancellationToken cancellationToken)
     {
         var stream = await snapshots.GetAsync(id, cancellationToken);

@@ -20,33 +20,47 @@ import { DataTable, Pagination, Toolbar, type Column } from '../../components/ui
 import { Drawer } from '../../components/ui/Drawer';
 import { EmptyState, ErrorState, Skeleton } from '../../components/ui/primitives';
 import { useAttendanceDetail, useDailyAttendance, useRecompute } from './hooks/useAttendance';
-import type { AttendanceDaily, AttendanceMonthly, AttendanceCalendar, Department, Page, QuarantinedEvent, Shift } from '../../lib/types';
+import type { AttendanceDaily, AttendanceLog, AttendanceMonthly, AttendanceCalendar, Department, Page, QuarantinedEvent } from '../../lib/types';
 import type { EmployeeDto as EmployeeType } from '../employees/types';
 
-type TabId = 'daily' | 'monthly' | 'quarantine';
+type TabId = 'daily' | 'monthly' | 'raw' | 'quarantine';
+
+const TABS: { id: TabId; label: string; permission: string }[] = [
+  { id: 'daily', label: 'Daily', permission: 'attendance.daily.view' },
+  { id: 'monthly', label: 'Monthly', permission: 'attendance.monthly.view' },
+  { id: 'raw', label: 'Raw punches', permission: 'attendance.raw.view' },
+  { id: 'quarantine', label: 'Quarantine', permission: 'attendance.quarantine.view' }
+];
 
 export function AttendancePage() {
-  const admin = useAuthStore((state) => state.hasRole('admin'));
-  const [tab, setTab] = useState<TabId>('daily');
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const [requestedTab, setRequestedTab] = useState<TabId>('daily');
+  const tabs = TABS.filter((tab) => hasPermission(tab.permission)).map(({ id, label }) => ({ id, label }));
+  const tab = tabs.some((item) => item.id === requestedTab) ? requestedTab : tabs[0]?.id ?? 'daily';
   return (
     <div className="space-y-5">
       <PageHeader title="Attendance" description="Raw device punches, calculated pairs and monthly totals from the attendance engine." />
-      <Tabs items={[{ id: 'daily', label: 'Daily' }, { id: 'monthly', label: 'Monthly' }, { id: 'quarantine', label: 'Quarantine' }]} active={tab} onChange={(id) => setTab(id as TabId)} />
-      {tab === 'daily' && <DailyView admin={admin} />}
-      {tab === 'monthly' && <MonthlyView admin={admin} />}
-      {tab === 'quarantine' && <QuarantineView canReprocess={admin} admin={admin} />}
+      <Tabs items={tabs} active={tab} onChange={(id) => setRequestedTab(id as TabId)} />
+      {tab === 'daily' && <DailyView />}
+      {tab === 'monthly' && <MonthlyView />}
+      {tab === 'raw' && <RawPunchesView />}
+      {tab === 'quarantine' && <QuarantineView />}
     </div>
   );
 }
 
-function useLookups() {
-  const departments = useQuery({ queryKey: ['attendance', 'departments'], queryFn: async () => (await api.get<Page<Department>>('/departments', { params: { page: 1, pageSize: 100, active: true } })).data });
-  const shifts = useQuery({ queryKey: ['attendance', 'shifts'], queryFn: async () => (await api.get<Shift[]>('/shifts', { params: { active: true } })).data });
-  const employees = useQuery({ queryKey: ['attendance', 'employees'], queryFn: async () => (await api.get<Page<EmployeeType>>('/employees', { params: { page: 1, pageSize: 100, status: 'active' } })).data });
-  return { departments: departments.data?.items ?? [], shifts: shifts.data ?? [], employees: employees.data?.items ?? [] };
+function useLookups(enabled: { departments: boolean; employees: boolean }) {
+  const departments = useQuery({ queryKey: ['attendance', 'departments'], enabled: enabled.departments, queryFn: async () => (await api.get<Page<Department>>('/departments', { params: { page: 1, pageSize: 100, active: true } })).data });
+  const employees = useQuery({ queryKey: ['attendance', 'employees'], enabled: enabled.employees, queryFn: async () => (await api.get<Page<EmployeeType>>('/employees', { params: { page: 1, pageSize: 100, status: 'active' } })).data });
+  return { departments: departments.data?.items ?? [], employees: employees.data?.items ?? [] };
 }
 
-function DailyView({ admin }: { admin: boolean }) {
+function DailyView() {
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const canDepartments = hasPermission('departments.view');
+  const canEmployees = hasPermission('employees.view');
+  const canRecompute = hasPermission('attendance.recompute');
+  const lookups = useLookups({ departments: canDepartments, employees: canEmployees });
   const toast = useToast();
   const queryClient = useQueryClient();
   const [date, setDate] = useState(localDate());
@@ -56,9 +70,10 @@ function DailyView({ admin }: { admin: boolean }) {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<AttendanceDaily | null>(null);
   const [recomputing, setRecomputing] = useState(false);
-  const lookups = useLookups();
   const attendance = useDailyAttendance(date, dept, status, page, employeeId);
   const recompute = useRecompute();
+
+
 
   const columns: Column<AttendanceDaily>[] = [
     { key: 'employee', header: 'Employee', render: (row) => <button className="text-left flex items-center gap-2" onClick={() => setSelected(row)}>
@@ -78,16 +93,16 @@ function DailyView({ admin }: { admin: boolean }) {
     <div className="space-y-4">
       <Toolbar>
         <div className="min-w-40"><Input label="Date" type="date" value={date} onChange={(event) => { setDate(event.target.value); setPage(1); }} /></div>
-        <div className="min-w-40"><Select label="Department" value={dept} onChange={(event) => { setDept(event.target.value); setPage(1); }}>
+        {canDepartments && <div className="min-w-40"><Select label="Department" value={dept} onChange={(event) => { setDept(event.target.value); setPage(1); }}>
           <option value="">All departments</option>{lookups.departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
-        </Select></div>
+        </Select></div>}
         <div className="min-w-36"><Select label="Status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}>
           <option value="">All statuses</option>{['present', 'late', 'absent', 'incomplete', 'half_day', 'holiday'].map((value) => <option key={value} value={value}>{statusLabel(value)}</option>)}
         </Select></div>
-        <div className="min-w-44"><Select label="Employee" value={employeeId} onChange={(event) => { setEmployeeId(event.target.value); setPage(1); }}>
+        {canEmployees && <div className="min-w-44"><Select label="Employee" value={employeeId} onChange={(event) => { setEmployeeId(event.target.value); setPage(1); }}>
           <option value="">All employees</option>{lookups.employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName}</option>)}
-        </Select></div>
-        {admin && <Button variant="secondary" onClick={() => setRecomputing(true)}><RefreshCw size={15} />Recompute</Button>}
+        </Select></div>}
+        {canRecompute && <Button variant="secondary" onClick={() => setRecomputing(true)}><RefreshCw size={15} />Recompute</Button>}
       </Toolbar>
       <DataTable columns={columns} rows={attendance.data?.items ?? []} rowKey={(row) => row.summaryId} loading={attendance.isLoading} minWidth={980}
         error={attendance.isError ? getErrorMessage(attendance.error) : null} onRetry={() => void attendance.refetch()}
@@ -110,8 +125,10 @@ function DailyView({ admin }: { admin: boolean }) {
 }
 
 function DayDrawer({ row, date, onClose }: { row: AttendanceDaily | null; date: string; onClose: () => void }) {
-  const detail = useAttendanceDetail(row?.employeeId ?? null, date);
-  const canSeeSnapshots = useAuthStore(state => state.hasRole("admin", "hr"));
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const canSeeSnapshots = hasPermission('attendance.snapshots.view');
+  const canSeeRaw = hasPermission('attendance.raw.view') || hasPermission('live.view');
+  const detail = useAttendanceDetail(row?.employeeId ?? null, date, canSeeRaw);
   const [snapshot, setSnapshot] = useState<string | null>(null);
   return (
     <Drawer open={Boolean(row)} title={row?.employeeName ?? 'Attendance detail'} subtitle={date} onClose={() => { setSnapshot(null); onClose(); }}>
@@ -132,12 +149,12 @@ function DayDrawer({ row, date, onClose }: { row: AttendanceDaily | null; date: 
                 </li>
               ))}</ul>}
           </section>
-          <section><h3 className="text-sm font-semibold text-ink">Raw punches</h3>
+          {canSeeRaw && <section><h3 className="text-sm font-semibold text-ink">Raw punches</h3>
             {detail.data.logs.length === 0 ? <p className="mt-2 text-sm text-slate-500">No raw punches for this day.</p>
               : <ul className="mt-2 divide-y divide-line rounded-xl border border-line text-sm">{detail.data.logs.map((log) => (
                 <li key={log.id} className="flex items-center justify-between px-3 py-2"><span>{formatDateTime(log.punchTime)} · {log.direction}</span>{canSeeSnapshots && log.snapshotUrl && <button className="text-xs font-semibold text-accent" onClick={() => setSnapshot(log.snapshotUrl ?? null)}>Event snapshot</button>}<StatusBadge status={log.isProcessed ? 'processed' : 'pending'} /></li>
               ))}</ul>}
-          </section>
+          </section>}
           <Modal open={Boolean(snapshot)} title="Device-captured event snapshot" onClose={() => setSnapshot(null)}>{snapshot && <ProtectedImage src={snapshot} alt="Device-captured event snapshot" className="max-h-[60vh] w-full object-contain" />}</Modal>
         </div>
       )}
@@ -145,9 +162,48 @@ function DayDrawer({ row, date, onClose }: { row: AttendanceDaily | null; date: 
   );
 }
 
-function MonthlyView({ admin }: { admin: boolean }) {
+function RawPunchesView() {
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const canEmployees = hasPermission('employees.view');
+  const lookups = useLookups({ departments: false, employees: canEmployees });
+  const [date, setDate] = useState(localDate());
+  const [employeeId, setEmployeeId] = useState('');
+  const [page, setPage] = useState(1);
+  const punches = useQuery({
+    queryKey: ['attendance', 'raw-punches', date, employeeId, page],
+    queryFn: async () => (await api.get<Page<AttendanceLog>>('/attendance/logs', { params: { date: date || undefined, employeeId: employeeId || undefined, page, pageSize: 20 } })).data
+  });
+  const columns: Column<AttendanceLog>[] = [
+    { key: 'time', header: 'Punch time', render: (row) => formatDateTime(row.punchTime) },
+    { key: 'employee', header: 'Employee', render: (row) => <div className="flex items-center gap-2">
+      <EmployeeAvatar name={row.employeeName} code={row.employeeCode} photoUrl={row.employeeHasPhoto ? row.employeePhotoUrl : null} className="h-8 w-8 text-xs" />
+      <span><span className="block font-medium text-ink">{row.employeeName ?? 'Unmatched badge'}</span><span className="text-xs text-slate-500">{row.employeeCode ?? '—'}</span></span></div> },
+    { key: 'direction', header: 'Direction', render: (row) => <StatusBadge status={row.direction} /> },
+    { key: 'verify', header: 'Verification', render: (row) => row.verificationType },
+    { key: 'device', header: 'Device', render: (row) => row.deviceName ?? '—' },
+    { key: 'processing', header: 'Processing', render: (row) => <StatusBadge status={row.isProcessed ? 'processed' : 'pending'} /> }
+  ];
+  return <div className="space-y-4">
+    <Toolbar>
+      <div className="min-w-40"><Input label="Date" type="date" value={date} onChange={(event) => { setDate(event.target.value); setPage(1); }} /></div>
+      {canEmployees && <div className="min-w-44"><Select label="Employee" value={employeeId} onChange={(event) => { setEmployeeId(event.target.value); setPage(1); }}>
+        <option value="">All employees</option>{lookups.employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName}</option>)}
+      </Select></div>}
+    </Toolbar>
+    <DataTable columns={columns} rows={punches.data?.items ?? []} rowKey={(row) => row.id} loading={punches.isLoading} minWidth={760}
+      error={punches.isError ? getErrorMessage(punches.error) : null} onRetry={() => void punches.refetch()}
+      empty={<Card><EmptyState title="No raw punches" description="Punches appear here as the worker ingests them from devices." /></Card>} />
+    {punches.data && <Pagination page={page} pageSize={20} total={punches.data.total} onPage={setPage} />}
+  </div>;
+}
+
+function MonthlyView() {
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const canDepartments = hasPermission('departments.view');
+  const canEmployees = hasPermission('employees.view');
+  const canExport = hasPermission('reports.view') && hasPermission('reports.export');
   const toast = useToast();
-  const lookups = useLookups();
+  const lookups = useLookups({ departments: canDepartments, employees: canEmployees });
   const [month, setMonth] = useState(monthStart().slice(0, 7));
   const [dept, setDept] = useState('');
   const [employeeId, setEmployeeId] = useState('');
@@ -182,14 +238,14 @@ function MonthlyView({ admin }: { admin: boolean }) {
     <div className="space-y-4">
       <Toolbar>
         <div className="min-w-40"><Input label="Month" type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></div>
-        <div className="min-w-40"><Select label="Department" value={dept} onChange={(event) => setDept(event.target.value)}>
+        {canDepartments && <div className="min-w-40"><Select label="Department" value={dept} onChange={(event) => setDept(event.target.value)}>
           <option value="">All departments</option>{lookups.departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
-        </Select></div>
-        <div className="min-w-44"><Select label="Employee" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
+        </Select></div>}
+        {canEmployees && <div className="min-w-44"><Select label="Employee" value={employeeId} onChange={(event) => setEmployeeId(event.target.value)}>
           <option value="">All employees</option>{lookups.employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.fullName}</option>)}
-        </Select></div>
-        <Button variant="secondary" onClick={() => void exportReport('xlsx')}>Excel</Button>
-        <Button variant="secondary" onClick={() => void exportReport('pdf')}>PDF</Button>
+        </Select></div>}
+        {canExport && <Button variant="secondary" onClick={() => void exportReport('xlsx')}>Excel</Button>}
+        {canExport && <Button variant="secondary" onClick={() => void exportReport('pdf')}>PDF</Button>}
       </Toolbar>
       <div className="grid gap-3 sm:grid-cols-4">
         <Card className="p-3"><p className="text-xs text-slate-500">Employees</p><p className="mt-1 text-lg font-semibold text-ink">{monthly.data?.rows.length ?? 0}</p></Card>
@@ -212,7 +268,7 @@ function MonthlyView({ admin }: { admin: boolean }) {
           { key: 'work', header: 'Work', render: (row) => minutesToDuration(row.workMinutes) },
           { key: 'ot', header: 'Overtime', render: (row) => minutesToDuration(row.overtimeMinutes) }
         ]} empty={<Card className="p-10 text-center text-sm text-slate-500">No attendance summaries for this month. Recompute after punches are ingested.</Card>} />
-      {admin && <p className="text-xs text-slate-500">Overtime and late totals come from the attendance engine; exports use the same filtered records as the reports API.</p>}
+      <p className="text-xs text-slate-500">Overtime and late totals come from the attendance engine; exports use the same filtered records as the reports API.</p>
       <CalendarDrawer employee={selected} year={year} month={monthNumber} onClose={() => setSelected(null)} />
     </div>
   );
@@ -264,7 +320,9 @@ function CalendarDrawer({ employee, year, month, onClose }: { employee: { id: st
   );
 }
 
-function QuarantineView({ canReprocess, admin }: { canReprocess: boolean; admin: boolean }) {
+function QuarantineView() {
+  const hasPermission = useAuthStore((state) => state.hasPermission);
+  const canManage = hasPermission('attendance.quarantine.manage');
   const toast = useToast();
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
@@ -289,7 +347,7 @@ function QuarantineView({ canReprocess, admin }: { canReprocess: boolean; admin:
     { key: 'verify', header: 'Verification', render: (row) => row.verificationType },
     { key: 'received', header: 'Received', render: (row) => formatDateTime(row.receivedAt) },
     { key: 'state', header: 'State', render: () => <StatusBadge status="pending" label="Unmatched" /> },
-    { key: 'actions', header: '', align: 'right', render: (row) => admin ? (
+    { key: 'actions', header: '', align: 'right', render: (row) => canManage ? (
       <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => setMapping(row)}>Map employee</Button>
     ) : null }
   ];
@@ -298,13 +356,13 @@ function QuarantineView({ canReprocess, admin }: { canReprocess: boolean; admin:
       <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
         <div><p className="text-sm font-semibold text-ink">{total} unmatched event(s)</p>
           <p className="text-xs text-slate-500">Events are preserved as evidence. Confirm the exact device user ID and employee mapping, then reprocess.</p></div>
-        {canReprocess && <Button onClick={() => setConfirming(true)} disabled={total === 0}><RefreshCw size={15} />Reprocess quarantine</Button>}
+        {canManage && <Button onClick={() => setConfirming(true)} disabled={total === 0}><RefreshCw size={15} />Reprocess quarantine</Button>}
       </Card>
       <DataTable columns={columns} rows={rows} rowKey={(row) => row.id} loading={quarantine.isLoading} minWidth={760}
         error={quarantine.isError ? getErrorMessage(quarantine.error) : null} onRetry={() => void quarantine.refetch()}
         empty={<Card><EmptyState title="No unmatched events" description="Punches with unknown badge codes are stored here instead of being discarded." /></Card>} />
       {quarantine.data && <Pagination page={page} pageSize={20} total={total} onPage={setPage} />}
-      {!admin && <p className="text-xs text-slate-500">Reprocessing requires an administrator; HR can review the list.</p>}
+      {!canManage && <p className="text-xs text-slate-500">Mapping and reprocessing require the quarantine-management permission.</p>}
       <Card className="p-4 text-xs text-slate-600">
         <p className="flex items-center gap-2 font-semibold text-slate-700"><ShieldAlert size={14} />What reprocessing does</p>
         <p className="mt-1">Unresolved events are checked against the exact per-device identity mapping or an unambiguous active employee code. Successfully matched records are imported once, and the affected days are recomputed. Conflicts stay in quarantine.</p>

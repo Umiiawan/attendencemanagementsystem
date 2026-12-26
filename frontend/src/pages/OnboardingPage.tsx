@@ -1,14 +1,17 @@
 import { ThemeButton } from '../components/ui/ThemeButton';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Building2, Check, CircleAlert, KeyRound, LockKeyhole, ShieldCheck, UserRoundCog } from 'lucide-react';
+import { Building2, Check, CircleAlert, KeyRound, LockKeyhole, UserRoundCog } from 'lucide-react';
 import { api, getErrorMessage } from '../lib/api';
 import { useAuthStore } from '../lib/auth';
 import { useActivateSubscription, useCreateInitialAdministrator, useOnboarding } from '../features/license/hooks/useOnboarding';
 import type { Settings } from '../lib/types';
 import { Button } from '../components/ui/Button';
+import { BrandLogo } from '../components/ui/Branding';
 import { Card } from '../components/ui/Card';
 import { Input } from '../components/ui/Input';
+import { branding } from '../lib/branding';
+import { isAdminRole } from '../lib/permissions';
 
 type Step = 'activate' | 'administrator' | 'company';
 
@@ -25,6 +28,7 @@ export function OnboardingPage() {
   const createAdmin = useCreateInitialAdministrator();
   const login = useAuthStore((state) => state.login);
   const token = useAuthStore((state) => state.token);
+  const currentUser = useAuthStore((state) => state.user);
   const info = onboarding.data;
 
   const [step, setStep] = useState<Step>('activate');
@@ -42,7 +46,7 @@ export function OnboardingPage() {
   useEffect(() => {
     if (!info) return;
     if (info.adminExists) return;
-    setStep(info.requiresActivation || info.status === 'ClockRollback' ? 'activate' : 'administrator');
+    setStep(info.requiresActivation || info.isReadOnly ? 'activate' : 'administrator');
   }, [info?.requiresActivation, info?.adminExists]);
 
   // Settings are fetched only after the one-time administrator signs in; an anonymous request would 401.
@@ -69,8 +73,15 @@ export function OnboardingPage() {
     ].filter(Boolean) as { label: string; href: string }[];
   }, [info?.vendor]);
 
+  if (token && currentUser && !isAdminRole(currentUser.role)) return <Navigate to="/" replace />;
   if (onboarding.isLoading) {
-    return <div className="grid min-h-screen place-items-center bg-mist text-sm text-slate-500">Checking installation state…</div>;
+    return <div className="grid min-h-screen place-items-center bg-mist p-6">
+      <div role="status" className="flex flex-col items-center gap-3 text-center">
+        <BrandLogo size={96} decorative />
+        <p className="text-sm font-semibold text-ink">{branding.productName}</p>
+        <p className="text-xs text-slate-500">{branding.clientBrand} · Checking installation state…</p>
+      </div>
+    </div>;
   }
   if (onboarding.isError || !info) {
     return <div className="grid min-h-screen place-items-center bg-mist p-6">
@@ -88,10 +99,10 @@ export function OnboardingPage() {
     setError(''); setNotice('');
     if (!credential.trim()) { setError('Enter the owner activation credential.'); return; }
     try {
-      const updated = await activate.mutateAsync({ credential, requestId: requestId.current });
+      await activate.mutateAsync({ credential, requestId: requestId.current });
       setCredential('');
       requestId.current = crypto.randomUUID();
-      setNotice(`Subscription active until ${updated.expiresAt ? new Date(updated.expiresAt).toLocaleDateString() : 'the configured term'}. Create the administrator account to continue.`);
+      setNotice('Subscription activated. Create the administrator account to continue.');
       setStep('administrator');
     } catch (requestError) {
       setCredential('');
@@ -135,22 +146,21 @@ export function OnboardingPage() {
   }
 
   return <div className="auth-layout grid min-h-screen bg-white lg:grid-cols-[.9fr_1.1fr]">
-    <aside className="auth-brand relative hidden overflow-hidden bg-[#101a2c] p-12 text-white lg:flex lg:flex-col lg:justify-between">
-
-      <div className="flex items-center gap-3">
-        <div className="grid h-11 w-11 place-items-center rounded-2xl bg-blue-600"><ShieldCheck size={20} /></div>
-        <div><p className="font-bold tracking-wide">{info.productName}</p><p className="text-xs text-slate-400">{info.companyName}</p></div>
+    <aside className="auth-brand relative hidden overflow-hidden p-12 text-white lg:flex lg:flex-col lg:justify-between">
+      <div className="flex flex-col items-start gap-4">
+        <BrandLogo size={112} />
+        <div><p className="text-sm font-bold tracking-wide text-white">{branding.productName}</p><p className="mt-1 text-[11px] font-medium uppercase tracking-[.18em] text-slate-400">{branding.clientBrand} · {info.companyName}</p></div>
       </div>
       <div className="relative max-w-md">
-        <p className="mb-3 text-xs font-semibold uppercase tracking-[.25em] text-blue-300">Owner-controlled activation</p>
+        <p className="mb-3 text-xs font-semibold uppercase tracking-[.25em] text-brand-on-dark">Owner-controlled activation</p>
         <h1 className="text-3xl font-semibold leading-tight">A licensed, fully on-premises installation.</h1>
         <p className="mt-4 text-sm leading-6 text-slate-400">The software owner activates this server and renews the six-month subscription. Your attendance, door and staffing records stay on this machine.</p>
         <ol className="mt-8 space-y-3 text-sm">
           {LABELS.map((item, index) => {
             const active = item.id === step;
             const done = LABELS.findIndex((x) => x.id === step) > index;
-            return <li key={item.id} className={`flex items-center gap-3 rounded-xl border px-3 py-2 ${active ? 'border-blue-400/40 bg-blue-500/10' : 'border-white/10'}`}>
-              <span className={`grid h-6 w-6 place-items-center rounded-full text-xs ${done ? 'bg-emerald-500 text-white' : active ? 'bg-blue-600 text-white' : 'bg-white/10 text-slate-300'}`}>{done ? <Check size={13} /> : index + 1}</span>
+            return <li key={item.id} className={`flex items-center gap-3 rounded-xl border px-3 py-2 ${active ? 'border-[color:var(--accent-panel-border)] bg-[color:var(--accent-panel-bg)]' : 'border-white/10'}`}>
+              <span className={`grid h-6 w-6 place-items-center rounded-full text-xs ${done ? 'ui-success-solid' : active ? 'bg-accent text-white' : 'bg-white/10 text-slate-300'}`}>{done ? <Check size={13} /> : index + 1}</span>
               <span className={active ? 'font-semibold' : 'text-slate-300'}>{item.label}</span>
             </li>;
           })}
@@ -162,8 +172,8 @@ export function OnboardingPage() {
     <main className="relative flex items-center justify-center px-5 py-16"><div className="absolute right-5 top-5"><ThemeButton /></div>
       <div className="w-full max-w-lg">
         <div className="mb-6 flex items-center gap-3 lg:hidden">
-          <div className="grid h-10 w-10 place-items-center rounded-xl bg-accent text-white"><ShieldCheck size={18} /></div>
-          <div><p className="font-semibold text-ink">{info.productName}</p><p className="text-xs text-slate-500">{info.companyName}</p></div>
+          <BrandLogo size={48} decorative />
+          <div><p className="font-semibold text-ink">{branding.productName}</p><p className="text-xs text-slate-500">{info.companyName}</p></div>
         </div>
 
         {notice && <p role="status" className="mb-4 rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</p>}
@@ -174,7 +184,7 @@ export function OnboardingPage() {
           <h2 className="mt-2 text-2xl font-semibold text-ink">Activate this installation</h2>
           <p className="mt-2 text-sm text-slate-600">The software owner enters the confidential activation credential. It is verified against a hash on this server; the plaintext is never stored, logged or sent to another system.</p>
           <div className="mt-5 rounded-xl border border-line bg-mist p-4 text-xs text-slate-600">
-            <p><span className="text-slate-500">Product</span> <span className="font-semibold text-ink">{info.productName}</span></p>
+            <p><span className="text-slate-500">Product</span> <span className="font-semibold text-ink">{branding.productName}</span></p>
             <p className="mt-1"><span className="text-slate-500">Subscription</span> <span className="font-semibold text-ink">Six calendar months</span></p>
             <p className="mt-1 break-all"><span className="text-slate-500">Machine ID</span> <span className="font-mono text-ink">{info.hardwareId}</span></p>
           </div>

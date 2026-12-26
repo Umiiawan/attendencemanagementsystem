@@ -18,6 +18,24 @@ api.interceptors.response.use((response) => response, (error: unknown) => {
   return Promise.reject(error);
 });
 export function getErrorMessage(error: unknown): string {
-  if (axios.isAxiosError<{ detail?: string; title?: string; error?: string }>(error)) return error.response?.data?.detail ?? error.response?.data?.title ?? (typeof error.response?.data?.error === 'string' ? error.response.data.error : error.message);
+  if (axios.isAxiosError<{ detail?: string; title?: string; error?: string; message?: string }>(error)) {
+    const data = error.response?.data;
+    return data?.detail ?? data?.title ?? (typeof data?.message === 'string' ? data.message : typeof data?.error === 'string' ? data.error : error.message);
+  }
   return error instanceof Error ? error.message : 'An unexpected error occurred.';
+}
+
+
+// Server revokes all existing sessions for the account using TokenVersion.
+// Keep local sign-out available if offline, but do not claim remote revocation succeeded.
+export async function signOut(): Promise<void> {
+  const token = useAuthStore.getState().token;
+  try {
+    if (token) await api.post('/auth/logout', undefined, { timeout: 5000 });
+  } catch (error) {
+    if (!axios.isAxiosError(error) || error.response?.status !== 401)
+      window.alert('Signed out locally. Server session revocation could not be confirmed.');
+  } finally {
+    useAuthStore.getState().logout();
+  }
 }

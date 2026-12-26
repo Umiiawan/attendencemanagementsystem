@@ -1,15 +1,16 @@
 using AttendanceSystem.Application.DTOs.Notifications;
+using AttendanceSystem.Application.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace AttendanceSystem.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = "AnyRole")]
+[Authorize]
 [Route("api/v1/notifications")]
 public sealed class NotificationController(IDeviceNotificationService notifications) : ControllerBase
 {
-    [HttpGet]
+    [HttpGet, Authorize(Policy = PermissionPolicies.NotificationsView)]
     public async Task<IActionResult> List(
         [FromQuery] int page = 1, [FromQuery] int pageSize = 25, [FromQuery] string? severity = null,
         [FromQuery] Guid? deviceId = null, [FromQuery] bool? unreadOnly = null, [FromQuery] string? category = null,
@@ -20,7 +21,7 @@ public sealed class NotificationController(IDeviceNotificationService notificati
         return Ok(await notifications.ListAsync(userId.Value, page, pageSize, severity, deviceId, unreadOnly, category, cancellationToken));
     }
 
-    [HttpGet("unread-count")]
+    [HttpGet("unread-count"), Authorize(Policy = PermissionPolicies.NotificationsView)]
     public async Task<IActionResult> UnreadCount(CancellationToken cancellationToken)
     {
         var userId = CurrentUserId();
@@ -28,7 +29,7 @@ public sealed class NotificationController(IDeviceNotificationService notificati
         return Ok(new { count = await notifications.UnreadCountAsync(userId.Value, cancellationToken) });
     }
 
-    [HttpPost("{id:guid}/read")]
+    [HttpPost("{id:guid}/read"), Authorize(Policy = PermissionPolicies.NotificationsView)]
     public async Task<IActionResult> MarkRead(Guid id, CancellationToken cancellationToken)
     {
         var userId = CurrentUserId();
@@ -44,7 +45,7 @@ public sealed class NotificationController(IDeviceNotificationService notificati
         return await notifications.AcknowledgeAsync(userId.Value, id, cancellationToken) ? NoContent() : NotFound();
     }
 
-    [HttpPost("read-all")]
+    [HttpPost("read-all"), Authorize(Policy = PermissionPolicies.NotificationsView)]
     public async Task<IActionResult> MarkAllRead([FromQuery] string? severity, [FromQuery] Guid? deviceId, CancellationToken cancellationToken, [FromQuery] string? category = null)
     {
         var userId = CurrentUserId();

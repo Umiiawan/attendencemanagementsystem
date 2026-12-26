@@ -10,7 +10,8 @@ param(
     [int]$PostgresPort = 0,
     [int]$ApiPort = 0,
     [switch]$OpenFirewall,
-    [switch]$LaunchBrowser
+    [switch]$LaunchBrowser,
+    [string]$AppVersion = ''
 )
 
 Set-StrictMode -Version 2.0
@@ -57,6 +58,7 @@ $DeviceKeyPath = Join-Path $SecretsDir 'device-credentials.key'
 $InstallLog = Join-Path $LogsDir ('install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 $ServiceBaselinePath = Join-Path $LogsDir 'service-baseline.log'
 $script:LogReady = $false
+if ([string]::IsNullOrWhiteSpace($AppVersion)) { throw 'AppVersion is required. The AAA Attendance installer passes its build version to this helper.' }
 $script:RebootRecommended = $false
 
 foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, $PhotoDir, $SnapshotDir, (Join-Path $DataDir 'PostgreSQL'))) {
@@ -523,7 +525,7 @@ try {
     Read-State
     Read-ServiceBaseline
     Set-Stage 'preflight'
-    Write-InstallLog 'Attendance System installer version 1.2.0 starting'
+    Write-InstallLog ('AAA Attendance installer version ' + $AppVersion + ' starting')
 
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
@@ -880,7 +882,7 @@ try {
         $manifest = [pscustomobject]@{
             schemaVersion = 1
             createdAt = (Get-Date).ToString('o')
-            installerVersion = '1.2.0'
+            installerVersion = $AppVersion
             previousInstallerVersion = $previousVersion
             database = $databaseName
             dumpFile = $dumpName
@@ -1060,18 +1062,18 @@ try {
         if ($null -eq $rule) { throw 'The LAN firewall rule was not created.' }
         Write-InstallLog "Firewall rule added for TCP $ApiPort (Domain/Private only)"
     }
-    $appUrl = "http://localhost:$ApiPort/onboarding"
+    $appUrl = "http://localhost:$ApiPort/"
+    $onboardingUrl = $appUrl + 'onboarding'
     Write-ProtectedText (Join-Path $DataDir 'install-url.txt') ($appUrl + "`r`n")
-    [System.IO.File]::WriteAllText((Join-Path $AppDir 'AttendanceSystem.url'), "[InternetShortcut]`r`nURL=$appUrl`r`n", [System.Text.UTF8Encoding]::new($false))
     Write-InstallLog 'Installation complete; the application is unactivated until the owner activates it.'
-    Write-InstallLog "URL: http://localhost:$ApiPort/onboarding"
+    Write-InstallLog ("URL: " + $appUrl)
     Write-InstallLog 'Customer data, activation state, secrets, logs and backups remain under the data directory.'
-    $script:State['version'] = '1.2.0'
+    $script:State['version'] = $AppVersion
     $script:State['completedAt'] = (Get-Date).ToString('o')
     Save-State
     Complete-Stage 'installation'
     if ($script:RebootRecommended) { Write-InstallLog 'A Windows restart is recommended to finish the Visual C++ runtime update.' }
-    if ($LaunchBrowser) { Start-Process $appUrl | Out-Null }
+    if ($LaunchBrowser) { Start-Process $onboardingUrl | Out-Null }
     exit 0
 } catch {
     $message = [string]$_.Exception.Message

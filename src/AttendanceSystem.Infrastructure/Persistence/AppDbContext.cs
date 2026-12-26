@@ -50,6 +50,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         user.HasIndex(x => x.Username).IsUnique();
         user.Property(x => x.PasswordHash).HasColumnName("password_hash").IsRequired();
         user.Property(x => x.Role).HasColumnName("role").HasMaxLength(20).IsRequired();
+        user.Property(x => x.PermissionsJson).HasColumnName("permissions").HasColumnType("jsonb").HasDefaultValueSql("'[]'::jsonb").IsRequired();
+        user.Property(x => x.LegacyRole).HasColumnName("legacy_role").HasMaxLength(20);
         user.Property(x => x.FullName).HasColumnName("full_name").HasMaxLength(100);
         user.Property(x => x.IsActive).HasColumnName("is_active").HasDefaultValue(true);
         user.Property(x => x.LastLoginAt).HasColumnName("last_login_at").HasColumnType("timestamp with time zone");

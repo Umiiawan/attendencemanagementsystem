@@ -37,7 +37,7 @@ export function EmployeePicker({ multiple = false, selected, onSelect, excludeId
           {selected.map((id) => {
             const employee = query.data?.items.find((item) => item.id === id);
             return <button type="button" key={id} onClick={() => toggle(id)}
-              className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100">
+              className="brand-soft rounded-full px-2.5 py-1 text-xs font-medium">
               {employee ? `${employee.fullName} · ${employee.empCode}` : id.slice(0, 8)} ✕
             </button>;
           })}
@@ -52,7 +52,7 @@ export function EmployeePicker({ multiple = false, selected, onSelect, excludeId
               const isSelected = selected.includes(employee.id);
               return <li key={employee.id}>
                 <button type="button" onClick={() => toggle(employee.id)} aria-pressed={isSelected}
-                  className={`flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-sm ${isSelected ? 'bg-blue-50' : 'hover:bg-slate-50'}`}>
+                  className={`flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-sm ${isSelected ? 'bg-[color:var(--accent-soft)]' : 'hover:bg-slate-50'}`}>
                   <span className="min-w-0">
                     <span className="block truncate font-medium text-ink">{employee.fullName}</span>
                     <span className="block text-xs text-slate-500">

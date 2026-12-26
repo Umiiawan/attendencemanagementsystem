@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="../Images/Logo.png" LogicalName="AttendanceSystem.Api.Reporting.AaaLogo.png" />
     <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
     <ProjectReference Include="..\AttendanceSystem.Application\AttendanceSystem.Application.csproj" />
     <ProjectReference Include="..\AttendanceSystem.Infrastructure\AttendanceSystem.Infrastructure.csproj" />

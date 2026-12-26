@@ -2,13 +2,15 @@ import { ThemeButton } from '../components/ui/ThemeButton';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { CalendarClock, CheckCircle2, ChevronRight, FileText, LockKeyhole, LogOut, ShieldAlert, ShieldCheck, UserRoundCheck } from 'lucide-react';
-import { getErrorMessage } from '../lib/api';
+import { getErrorMessage, signOut as revokeSession } from '../lib/api';
 import { useAuthStore } from '../lib/auth';
 import { useLicense } from '../features/license/hooks/useLicense';
 import { useOnboarding, useRenewSubscription } from '../features/license/hooks/useOnboarding';
 import { Button } from '../components/ui/Button';
+import { BrandLogo } from '../components/ui/Branding';
 import { Card } from '../components/ui/Card';
 import { Input } from '../components/ui/Input';
+import { branding } from '../lib/branding';
 
 export function RenewalPage() {
   const navigate = useNavigate();
@@ -17,7 +19,6 @@ export function RenewalPage() {
   const renew = useRenewSubscription();
   const user = useAuthStore((state) => state.user);
   const token = useAuthStore((state) => state.token);
-  const logout = useAuthStore((state) => state.logout);
   const [credential, setCredential] = useState('');
   const requestId = useRef(crypto.randomUUID());
   const [error, setError] = useState('');
@@ -36,7 +37,10 @@ export function RenewalPage() {
       : grace ? 'Subscription grace period'
         : noLicense ? 'Activation Required'
           : 'Subscription Renewal';
-  const expiresAt = status?.expiresAt ?? info?.expiresAt ?? null;
+  const expiresAt = status?.expiresAt ?? null;
+  const graceEndsAt = grace && expiresAt
+    ? new Date(new Date(expiresAt).getTime() + (status?.graceDays ?? 7) * 86_400_000)
+    : null;
 
   const contacts = info ? [
     info.vendor.supportEmail && { label: info.vendor.supportEmail, href: `mailto:${info.vendor.supportEmail}` },
@@ -70,8 +74,8 @@ export function RenewalPage() {
     }
   }
 
-  function signOut() {
-    logout();
+  async function signOut() {
+    await revokeSession();
     navigate('/login', { replace: true });
   }
 
@@ -79,9 +83,10 @@ export function RenewalPage() {
     <div className="mx-auto w-full max-w-4xl">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <span className="grid h-11 w-11 place-items-center rounded-2xl bg-[#101a2c] text-white"><ShieldCheck size={20} /></span>
+          <BrandLogo size={44} decorative />
           <div>
-            <p className="font-bold tracking-wide text-ink">{info?.productName ?? status?.productName ?? 'Attendance System'}</p>
+            <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-slate-500">{branding.clientBrand}</p>
+            <p className="font-bold tracking-wide text-ink">{branding.productName}</p>
             <p className="text-xs text-slate-500">{info?.companyName ?? status?.customerName ?? 'Your company'}</p>
           </div>
         </div>
@@ -95,7 +100,7 @@ export function RenewalPage() {
       <Card className="mt-6 overflow-hidden">
         <div className={`border-b p-6 ${expired ? 'border-rose-200 bg-rose-50' : grace ? 'border-amber-200 bg-amber-50' : 'border-line bg-white'}`}>
           <div className="flex items-start gap-3">
-            <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${expired ? 'bg-rose-100 text-rose-700' : grace ? 'bg-amber-100 text-amber-700' : 'bg-blue-50 text-accent'}`}>
+            <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${expired ? 'bg-rose-100 text-rose-700' : grace ? 'bg-amber-100 text-amber-700' : 'brand-soft'}`}>
               {expired ? <ShieldAlert size={20} /> : <CalendarClock size={20} />}
             </span>
             <div>
@@ -120,7 +125,7 @@ export function RenewalPage() {
               </div>
               <div className="rounded-xl bg-mist p-3">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Grace period</p>
-                <p className="mt-1 text-sm font-semibold text-ink">{grace && info?.graceEndsAt ? `Until ${new Date(info.graceEndsAt).toLocaleDateString()}` : expired ? 'Ended' : noLicense ? 'Not started' : `${status?.graceDays ?? 7} day(s)`}</p>
+                <p className="mt-1 text-sm font-semibold text-ink">{grace && graceEndsAt ? `Until ${graceEndsAt.toLocaleDateString()}` : expired ? 'Ended' : noLicense ? 'Not started' : `${status?.graceDays ?? 7} day(s)`}</p>
               </div>
             </div>
 
@@ -171,7 +176,7 @@ export function RenewalPage() {
         </div>
       </Card>
 
-      <p className="mt-4 text-center text-xs text-slate-500">{info?.productName ?? 'Attendance System'} · offline licensing · no remote kill switch</p>
+      <p className="mt-4 text-center text-xs text-slate-500">{branding.productName} · offline licensing · no remote kill switch</p>
     </div>
   </div>;
 }

@@ -30,6 +30,8 @@ using AttendanceSystem.Application.DTOs.Attendance;
 using AttendanceSystem.Application.DTOs.Images;
 using AttendanceSystem.Application.DTOs.Notifications;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.DTOs.MasterData;
+using AttendanceSystem.Application.Security;
 using AttendanceSystem.Infrastructure.Persistence;
 using Testcontainers.PostgreSql;
 using Xunit;
@@ -38,15 +40,21 @@ namespace AttendanceSystem.IntegrationTests.Api;
 
 public sealed class PostgreSqlFixture : IAsyncLifetime
 {
-    private readonly PostgreSqlContainer _container = new PostgreSqlBuilder()
-        .WithImage("postgres:16-alpine")
-        .WithDatabase("attendance_test")
-        .WithUsername("attendance_test")
-        .WithPassword("attendance_test_only")
-        .Build();
-    public string ConnectionString => _container.GetConnectionString();
-    public Task InitializeAsync() => _container.StartAsync();
-    public Task DisposeAsync() => _container.DisposeAsync().AsTask();
+    private readonly PostgreSqlContainer? _container;
+    private readonly string? _isolatedConnection = Environment.GetEnvironmentVariable("ATTENDANCE_TEST_POSTGRES");
+    public PostgreSqlFixture()
+    {
+        if (string.IsNullOrWhiteSpace(_isolatedConnection))
+            _container = new PostgreSqlBuilder()
+                .WithImage("postgres:16-alpine")
+                .WithDatabase("attendance_test")
+                .WithUsername("attendance_test")
+                .WithPassword("attendance_test_only")
+                .Build();
+    }
+    public string ConnectionString => string.IsNullOrWhiteSpace(_isolatedConnection) ? _container!.GetConnectionString() : _isolatedConnection;
+    public Task InitializeAsync() => string.IsNullOrWhiteSpace(_isolatedConnection) ? _container.StartAsync() : Task.CompletedTask;
+    public Task DisposeAsync() => string.IsNullOrWhiteSpace(_isolatedConnection) ? _container.DisposeAsync().AsTask() : Task.CompletedTask;
 }
 
 public sealed class DevicesApiTests(PostgreSqlFixture postgres) : IClassFixture<PostgreSqlFixture>, IAsyncLifetime
@@ -134,6 +142,7 @@ public sealed class DevicesApiTests(PostgreSqlFixture postgres) : IClassFixture<
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
         using var loginJson = System.Text.Json.JsonDocument.Parse(await login.Content.ReadAsStringAsync());
         Assert.Equal("admin", loginJson.RootElement.GetProperty("user").GetProperty("role").GetString());
+        Assert.False(loginJson.RootElement.TryGetProperty("license", out _));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => BootstrapAsync("second-admin", "DifferentPassword9!"));
     }
@@ -488,7 +497,12 @@ public sealed class DevicesApiTests(PostgreSqlFixture postgres) : IClassFixture<
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
-        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAABRJREFUCJlj/M/A8J+BgYGBiQEKAB8XAgK+3Bg8AAAAAElFTkSuQmCC");
+        using var bitmap = new SKBitmap(4, 4);
+        bitmap.Erase(SKColors.Teal);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var imageData = image.Encode(SKEncodedImageFormat.Png, 90);
+        Assert.NotNull(imageData);
+        var png = imageData.ToArray();
         var upload = await UploadEmployeePhotoAsync(employeeId, png, "image/png");
         Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
         using var photoDocument = JsonDocument.Parse(await upload.Content.ReadAsStringAsync());
@@ -614,26 +628,50 @@ public sealed class DevicesApiTests(PostgreSqlFixture postgres) : IClassFixture<
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         using var employeeDocument = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
         var employeeId = employeeDocument.RootElement.GetProperty("id").GetGuid();
-        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAABHNCSVQICAgIfAhkiAAAABRJREFUCJlj/M/A8J+BgYGBiQEKAB8XAgK+3Bg8AAAAAElFTkSuQmCC");
-        var upload = await UploadEmployeePhotoAsync(employeeId, png, "image/png");
-        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
-        using var photoDocument = JsonDocument.Parse(await upload.Content.ReadAsStringAsync());
-        var photoUrl = photoDocument.RootElement.GetProperty("photoUrl").GetString()!;
+        using var bitmap = new SKBitmap(4, 4);
+        bitmap.Erase(SKColors.Teal);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var imageData = image.Encode(SKEncodedImageFormat.Png, 90);
+        Assert.NotNull(imageData);
+        var png = imageData.ToArray();
+        // Match the production-generated storage key; authorization is the subject of this test.
+        var photoFileName = $"{Guid.NewGuid()}.png";
+        var storageKey = $"{employeeId}/{photoFileName}";
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var employee = await db.Employees.SingleAsync(x => x.Id == employeeId);
+            employee.PhotoStorageKey = storageKey;
+            employee.PhotoContentType = "image/png";
+            employee.PhotoSizeBytes = png.Length;
+            await db.SaveChangesAsync();
+        }
+        var photoPath = Path.Combine(_imageTempDirectory, "employee_photos", employeeId.ToString(), photoFileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(photoPath)!);
+        await File.WriteAllBytesAsync(photoPath, png);
+        var photoUrl = $"/api/v1/employees/{employeeId}/photo/{storageKey}";
+
+        using var noAccess = _factory.CreateClient();
+        noAccess.DefaultRequestHeaders.Add("X-Test-Role", "user");
+        Assert.Equal(HttpStatusCode.Forbidden, (await noAccess.GetAsync(photoUrl)).StatusCode);
 
         using var guard = _factory.CreateClient();
-        guard.DefaultRequestHeaders.Add("X-Test-Role", "guard");
+        guard.DefaultRequestHeaders.Add("X-Test-Role", "user");
+        guard.DefaultRequestHeaders.Add("X-Test-Permissions", "attendance.daily.view");
         Assert.Equal(HttpStatusCode.OK, (await guard.GetAsync(photoUrl)).StatusCode);
         using var guardForm = PhotoForm(png, "image/png");
         var guardUpload = await guard.PostAsync($"/api/v1/employees/{employeeId}/photo", guardForm);
         Assert.Equal(HttpStatusCode.Forbidden, guardUpload.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await guard.DeleteAsync($"/api/v1/employees/{employeeId}/photo")).StatusCode);
 
-        using var hr = _factory.CreateClient();
-        hr.DefaultRequestHeaders.Add("X-Test-Role", "hr");
-        using var hrForm = PhotoForm(png, "image/png");
-        var hrUpload = await hr.PostAsync($"/api/v1/employees/{employeeId}/photo", hrForm);
-        Assert.Equal(HttpStatusCode.Created, hrUpload.StatusCode);
-        Assert.Equal(HttpStatusCode.NoContent, (await hr.DeleteAsync($"/api/v1/employees/{employeeId}/photo")).StatusCode);
+        using var editor = _factory.CreateClient();
+        editor.DefaultRequestHeaders.Add("X-Test-Role", "user");
+        editor.DefaultRequestHeaders.Add("X-Test-Permissions", "employees.view,employees.edit");
+        Assert.Equal(HttpStatusCode.OK, (await editor.GetAsync(photoUrl)).StatusCode);
+        using var editForm = PhotoForm(png, "image/png");
+        var editUpload = await editor.PostAsync($"/api/v1/employees/{employeeId}/photo", editForm);
+        Assert.Equal(HttpStatusCode.Created, editUpload.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await editor.DeleteAsync($"/api/v1/employees/{employeeId}/photo")).StatusCode);
     }
 
     [Fact]
@@ -748,6 +786,160 @@ public sealed class DevicesApiTests(PostgreSqlFixture postgres) : IClassFixture<
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(photoUrl)).StatusCode);
     }
 
+    [Fact]
+    public async Task Rbac_UserIsDeniedUnassignedPermissions_AndAllowedExplicitPermissions()
+    {
+        using var anonymousFactory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.UseEnvironment("Testing"));
+        using var anonymous = anonymousFactory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/v1/employees")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/v1/license/access-state")).StatusCode);
+
+        using var user = _factory.CreateClient();
+        user.DefaultRequestHeaders.Add("X-Test-Role", "user");
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/employees")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/license/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/public/license")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/public/onboarding")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/reports/daily/preview?from=2026-01-01&to=2026-01-01")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/notifications")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/settings")).StatusCode);
+
+        var access = await user.GetAsync("/api/v1/license/access-state");
+        Assert.Equal(HttpStatusCode.OK, access.StatusCode);
+        var accessBody = await access.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("daysRemaining", accessBody);
+        Assert.DoesNotContain("expiresAt", accessBody);
+        Assert.DoesNotContain("status", accessBody);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsJsonAsync("/api/v1/public/onboarding/activate", new { credential = "not-real", requestId = Guid.NewGuid() })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsJsonAsync("/api/v1/license/renew", new { credential = "not-real", requestId = Guid.NewGuid() })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsJsonAsync("/api/v1/license/renewal-request", new { customerName = "Test", notes = "No" })).StatusCode);
+
+        user.DefaultRequestHeaders.Add("X-Test-Permissions", "employees.view,reports.view,reports.export,live.view,devices.view");
+        Assert.Equal(HttpStatusCode.OK, (await user.GetAsync("/api/v1/employees")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsJsonAsync("/api/v1/employees", new { empCode = $"RBAC-{Guid.NewGuid():N}", fullName = "Denied Create" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user.GetAsync("/api/v1/reports/daily/preview?from=2026-01-01&to=2026-01-01")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user.GetAsync("/api/v1/reports/daily?from=2026-01-01&to=2026-01-01&format=xlsx")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user.GetAsync("/api/v1/attendance/logs?page=1&pageSize=5")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user.GetAsync("/api/v1/doors")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user.GetAsync("/api/v1/device-control/dashboard")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.PostAsync($"/api/v1/device-control/devices/{Guid.NewGuid()}/sync", null)).StatusCode);
+
+        user.DefaultRequestHeaders.Remove("X-Test-Permissions");
+        user.DefaultRequestHeaders.Add("X-Test-Permissions", "devices.sync");
+        Assert.NotEqual(HttpStatusCode.Forbidden, (await user.PostAsync($"/api/v1/device-control/devices/{Guid.NewGuid()}/sync", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/employees")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Rbac_AdminLicenseVisibility_AndMinimalUserAccessState()
+    {
+        var adminStatus = await _client.GetAsync("/api/v1/license/status");
+        Assert.Equal(HttpStatusCode.OK, adminStatus.StatusCode);
+        Assert.Contains("daysRemaining", await adminStatus.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/public/license")).StatusCode);
+
+        using var user = _factory.CreateClient();
+        user.DefaultRequestHeaders.Add("X-Test-Role", "user");
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/license/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/license/hwid")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync("/api/v1/license/history")).StatusCode);
+        var publicLicense = await user.GetAsync("/api/v1/public/license");
+        Assert.Equal(HttpStatusCode.Forbidden, publicLicense.StatusCode);
+        var body = await publicLicense.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("daysRemaining", body);
+        Assert.DoesNotContain("expiresAt", body);
+    }
+
+    [Fact]
+    public async Task Rbac_LoginReturnsPermissions_WithoutLicensingState()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<IUserService>();
+        var username = $"rbac-login-{Guid.NewGuid():N}"[..24];
+        var created = await users.CreateAsync(new CreateUserRequest
+        {
+            Username = username, FullName = "RBAC Login User", Role = "user", Password = "CorrectHorse9!",
+            Permissions = [AppPermissions.EmployeesView, AppPermissions.ReportsView]
+        }, default);
+        Assert.True(created.IsSuccess);
+
+        var response = await _client.PostAsJsonAsync("/api/v1/auth/login", new { username, password = "CorrectHorse9!" });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.False(json.RootElement.TryGetProperty("license", out _));
+        var permissions = json.RootElement.GetProperty("user").GetProperty("permissions").EnumerateArray().Select(x => x.GetString()).ToArray();
+        Assert.Equal(new[] { AppPermissions.EmployeesView, AppPermissions.ReportsView }, permissions);
+    }
+
+    [Fact]
+    public async Task Snapshot_RequiresAttendanceSnapshotPermission()
+    {
+        var snapshotId = Guid.NewGuid();
+        var logId = Guid.NewGuid();
+        var storageKey = snapshotId.ToString("N") + ".jpg";
+        var snapshotPath = Path.Combine(_imageTempDirectory, "attendance_snapshots", storageKey);
+        Directory.CreateDirectory(Path.GetDirectoryName(snapshotPath)!);
+        await File.WriteAllBytesAsync(snapshotPath, [1, 2, 3, 4]);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.AttendanceLogs.Add(new AppAttendanceLog
+            {
+                Id = logId, PunchTime = DateTimeOffset.UtcNow, VerificationType = "face", Direction = "in",
+                IsProcessed = true, EventKey = $"rbac-snapshot-{Guid.NewGuid():N}", CreatedAt = DateTimeOffset.UtcNow
+            });
+            db.AttendanceSnapshots.Add(new AppAttendanceSnapshot
+            {
+                Id = snapshotId, AttendanceLogId = logId, StorageKey = storageKey, ContentType = "image/jpeg",
+                CapturedAt = DateTimeOffset.UtcNow, CreatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var user = _factory.CreateClient();
+        user.DefaultRequestHeaders.Add("X-Test-Role", "user");
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.GetAsync($"/api/v1/image-privacy/snapshots/{snapshotId}")).StatusCode);
+        user.DefaultRequestHeaders.Add("X-Test-Permissions", "attendance.snapshots.view");
+        var snapshot = await user.GetAsync($"/api/v1/image-privacy/snapshots/{snapshotId}");
+        Assert.Equal(HttpStatusCode.OK, snapshot.StatusCode);
+        Assert.Equal("image/jpeg", snapshot.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task RealJwt_PermissionChangeInvalidatesTheStaleToken()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<IUserService>();
+        var username = $"jwt-user-{Guid.NewGuid():N}"[..24];
+        var created = await users.CreateAsync(new CreateUserRequest
+        {
+            Username = username, FullName = "JWT User", Role = "user", Password = "CorrectHorse9!",
+            Permissions = [AppPermissions.EmployeesView]
+        }, default);
+        Assert.True(created.IsSuccess);
+
+        using var realFactory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder => builder.UseEnvironment("Testing"));
+        using var realClient = realFactory.CreateClient();
+        var login = await realClient.PostAsJsonAsync("/api/v1/auth/login", new { username, password = "CorrectHorse9!" });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        using var loginJson = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+        var token = loginJson.RootElement.GetProperty("token").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(token));
+        realClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        Assert.Equal(HttpStatusCode.OK, (await realClient.GetAsync("/api/v1/auth/me")).StatusCode);
+
+        using var updateScope = _factory.Services.CreateScope();
+        var updater = updateScope.ServiceProvider.GetRequiredService<IUserService>();
+        var update = await updater.UpdateAsync(created.Value!.Id, new UpdateUserRequest
+        {
+            FullName = "JWT User", Role = "user", IsActive = true, Permissions = [AppPermissions.ReportsView]
+        }, default);
+        Assert.True(update.IsSuccess);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await realClient.GetAsync("/api/v1/auth/me")).StatusCode);
+    }
+
     private async Task<HttpResponseMessage> UploadEmployeePhotoAsync(Guid employeeId, byte[] bytes, string contentType)
     {
         using var content = PhotoForm(bytes, contentType);
@@ -790,7 +982,10 @@ internal sealed class TestAuthenticationHandler(IOptionsMonitor<AuthenticationSc
         var userId = Guid.TryParse(header, out var parsed) ? parsed : Guid.NewGuid();
         var role = Request.Headers["X-Test-Role"].ToString();
         if (string.IsNullOrWhiteSpace(role)) role = "admin";
-        var claims = new[] { new Claim("sub", userId.ToString()), new Claim(ClaimTypes.NameIdentifier, userId.ToString()), new Claim(ClaimTypes.Name, $"integration-{role}"), new Claim("role", role) };
+        var permissions = Request.Headers["X-Test-Permissions"].ToString()
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var claims = new List<Claim> { new("sub", userId.ToString()), new(ClaimTypes.NameIdentifier, userId.ToString()), new(ClaimTypes.Name, $"integration-{role}"), new("role", role) };
+        claims.AddRange(permissions.Select(permission => new Claim("perm", permission)));
         var identity = new ClaimsIdentity(claims, Scheme.Name, ClaimTypes.Name, "role");
         var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name);
         return Task.FromResult(AuthenticateResult.Success(ticket));

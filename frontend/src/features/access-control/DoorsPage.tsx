@@ -16,7 +16,7 @@ import type { Door } from '../../lib/types';
 
 export function DoorsPage() {
   const admin = useAuthStore((state) => state.hasRole('admin'));
-  const canOperate = useAuthStore((state) => state.hasRole('admin', 'guard'));
+  const canOperate = useAuthStore((state) => state.hasRole('admin'));
   const toast = useToast();
   const queryClient = useQueryClient();
   const [name, setName] = useState('');
@@ -72,7 +72,7 @@ export function DoorsPage() {
           {(doors.data ?? []).map((door) => (
             <Card key={door.id} className="flex flex-col gap-3 p-5">
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2"><span className="grid h-9 w-9 place-items-center rounded-xl bg-blue-50 text-accent"><DoorOpen size={17} /></span>
+                <div className="flex items-center gap-2"><span className="brand-soft grid h-9 w-9 place-items-center rounded-xl"><DoorOpen size={17} /></span>
                   <div><h2 className="font-semibold text-ink">{door.name}</h2><p className="text-xs capitalize text-slate-500">{door.lockType.replace('_', ' ')} · {door.deviceIds.length} devices</p></div></div>
                 <StatusBadge status={door.status} />
               </div>

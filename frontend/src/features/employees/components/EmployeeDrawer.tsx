@@ -11,26 +11,36 @@ import { Select, Checkbox } from '../../../components/ui/forms';
 import { StatusBadge } from '../../../components/ui/StatusBadge';
 import { EmptyState, ErrorState, SectionTitle } from '../../../components/ui/primitives';
 import { useEmployeeCredentials, useEmployeeOverrides, useEmployeePunches } from '../hooks/useEmployees';
+import { useAuthStore } from '../../../lib/auth';
+import { userHasPermission } from '../../../lib/permissions';
 import type { DeviceRow, Door, EmployeeSyncStatus, Page } from '../../../lib/types';
 import type { EmployeeDto } from '../types';
 
 type TabId = 'profile' | 'credentials' | 'overrides' | 'attendance' | 'devices';
 
-export function EmployeeDrawer({ employee, onClose, canManage }: { employee: EmployeeDto | null; onClose: () => void; canManage: boolean }) {
+export function EmployeeDrawer({ employee, onClose }: { employee: EmployeeDto | null; onClose: () => void }) {
   const [tab, setTab] = useState<TabId>('profile');
+  const user = useAuthStore((state) => state.user);
+  const admin = useAuthStore((state) => state.hasRole('admin'));
+  const canCredentials = userHasPermission(user, 'employees.credentials');
+  const canAttendanceEvidence = userHasPermission(user, 'attendance.raw.view') || userHasPermission(user, 'live.view');
+  const tabs: { id: TabId; label: string }[] = [
+    { id: 'profile', label: 'Profile' },
+    ...(canCredentials ? [{ id: 'credentials' as const, label: 'Credentials' }] : []),
+    ...(admin ? [{ id: 'overrides' as const, label: 'Access overrides' }, { id: 'devices' as const, label: 'Device sync' }] : []),
+    ...(canAttendanceEvidence ? [{ id: 'attendance' as const, label: 'Attendance' }] : [])
+  ];
+  const activeTab = tabs.some((item) => item.id === tab) ? tab : tabs[0]?.id ?? 'profile';
   if (!employee) return null;
   return (
     <Drawer open title={employee.fullName} subtitle={`${employee.empCode} · ${statusLabel(employee.status)}`} onClose={onClose} width="max-w-3xl">
-      <Tabs items={[
-        { id: 'profile', label: 'Profile' }, { id: 'credentials', label: 'Credentials' }, { id: 'overrides', label: 'Access overrides' },
-        { id: 'attendance', label: 'Attendance' }, { id: 'devices', label: 'Device sync' }
-      ]} active={tab} onChange={(id) => setTab(id as TabId)} />
+      <Tabs items={tabs} active={activeTab} onChange={(id) => setTab(id as TabId)} />
       <div className="mt-4">
-        {tab === 'profile' && <Profile employee={employee} />}
-        {tab === 'credentials' && <Credentials employeeId={employee.id} canManage={canManage} />}
-        {tab === 'overrides' && <Overrides employeeId={employee.id} canManage={canManage} />}
-        {tab === 'attendance' && <Attendance employeeId={employee.id} />}
-        {tab === 'devices' && <DeviceSync employeeId={employee.id} canManage={canManage} />}
+        {activeTab === 'profile' && <Profile employee={employee} />}
+        {activeTab === 'credentials' && <Credentials employeeId={employee.id} canManage={canCredentials} />}
+        {activeTab === 'overrides' && <Overrides employeeId={employee.id} canManage={admin} />}
+        {activeTab === 'attendance' && <Attendance employeeId={employee.id} />}
+        {activeTab === 'devices' && <DeviceSync employeeId={employee.id} canManage={admin} />}
       </div>
     </Drawer>
   );

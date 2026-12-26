@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using AttendanceSystem.Application.DTOs.Devices;
 using AttendanceSystem.Application.Services;
+using AttendanceSystem.Application.Security;
 using AttendanceSystem.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -13,14 +14,14 @@ namespace AttendanceSystem.Api.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class DevicesController(IDeviceService devices, EmployeeDeviceSyncService employeeSync) : ControllerBase
 {
-    [HttpGet]
+    [HttpGet, Authorize(Policy = PermissionPolicies.DeviceRead)]
     public async Task<IActionResult> List([FromQuery, Range(1, int.MaxValue)] int page = 1,
         [FromQuery, Range(1, 100)] int pageSize = 25, [FromQuery, StringLength(50)] string? brand = null,
         [FromQuery, StringLength(20)] string? status = null, [FromQuery, StringLength(100)] string? search = null,
         CancellationToken cancellationToken = default)
         => Ok(await devices.ListAsync(page, pageSize, brand, status, search, cancellationToken));
 
-    [HttpGet("{id:guid}")]
+    [HttpGet("{id:guid}"), Authorize(Policy = PermissionPolicies.DeviceRead)]
     public async Task<IActionResult> Get(Guid id, CancellationToken cancellationToken)
     {
         var device = await devices.GetAsync(id, cancellationToken);
@@ -76,7 +77,7 @@ public sealed class DevicesController(IDeviceService devices, EmployeeDeviceSync
         return result.IsSuccess ? Ok(result.Value) : Fail(result.Error, result.ErrorCode);
     }
 
-    [HttpPost("{id:guid}/sync"), Authorize(Policy = "AdminOnly")]
+    [HttpPost("{id:guid}/sync"), Authorize(Policy = PermissionPolicies.DevicesSync)]
     public async Task<IActionResult> Sync(Guid id, [FromBody] DeviceSyncRequest? request, CancellationToken cancellationToken)
     {
         if (request is not { Confirm: true } || string.IsNullOrWhiteSpace(request.Reason))
@@ -85,7 +86,7 @@ public sealed class DevicesController(IDeviceService devices, EmployeeDeviceSync
         return result.IsSuccess ? Ok(result.Value) : Fail(result.Error, result.ErrorCode);
     }
 
-    [HttpGet("{id:guid}/sync-status")]
+    [HttpGet("{id:guid}/sync-status"), Authorize(Policy = PermissionPolicies.DeviceRead)]
     public async Task<IActionResult> SyncStatus(Guid id, CancellationToken cancellationToken)
     {
         var status = await devices.SyncStatusAsync(id, cancellationToken);
@@ -93,7 +94,7 @@ public sealed class DevicesController(IDeviceService devices, EmployeeDeviceSync
     }
 
     /// <summary>Legacy route kept for backward compatibility; performs a manual synchronization.</summary>
-    [HttpPost("{id:guid}/sync-legacy"), Authorize(Policy = "AdminOnly")]
+    [HttpPost("{id:guid}/sync-legacy"), Authorize(Policy = PermissionPolicies.DevicesSync)]
     public async Task<IActionResult> SyncLegacy(Guid id, CancellationToken cancellationToken)
     {
         var result = await devices.SyncAsync(id, cancellationToken);
@@ -121,14 +122,14 @@ public sealed class DevicesController(IDeviceService devices, EmployeeDeviceSync
     public sealed record AttendanceIdentityMappingRequest([Required, StringLength(24)] string MachineUserId,
         [Required, StringLength(100)] string EmployeeCode, [StringLength(24)] string? ExpectedPreviousMachineUserId = null);
 
-    [HttpPut("{id:guid}/employees/attendance-mapping"), Authorize(Policy = "AdminOnly")]
+    [HttpPut("{id:guid}/employees/attendance-mapping"), Authorize(Policy = PermissionPolicies.DevicesMapping)]
     public async Task<IActionResult> MapAttendanceIdentity(Guid id, AttendanceIdentityMappingRequest request, CancellationToken cancellationToken)
     {
         var error = await employeeSync.MapAttendanceIdentityAsync(id, request.MachineUserId, request.EmployeeCode, cancellationToken, request.ExpectedPreviousMachineUserId);
         return error is null ? NoContent() : BadRequestProblem("Mapping not saved", error);
     }
 
-    [HttpGet("{id:guid}/employees/sync-status")]
+    [HttpGet("{id:guid}/employees/sync-status"), Authorize(Policy = PermissionPolicies.DevicesMapping)]
     public async Task<IActionResult> EmployeeSyncStatus(Guid id, [FromQuery] Guid? employeeId, CancellationToken cancellationToken)
         => Ok(await employeeSync.StatusAsync(employeeId, id, cancellationToken));
 

@@ -16,7 +16,7 @@ namespace AttendanceSystem.Api.Controllers;
 /// available to unauthenticated callers.
 /// </summary>
 [ApiController]
-[AllowAnonymous]
+[Authorize(Policy = "AdminOnly")]
 [Route("api/v1/public/license")]
 public sealed class PublicLicenseController(
     ILicenseService license,

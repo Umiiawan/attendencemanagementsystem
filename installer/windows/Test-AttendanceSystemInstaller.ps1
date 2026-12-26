@@ -366,7 +366,7 @@ function Get-LatestInstallLog([datetime]$Since) {
     return $installLog.FullName
 }
 
-function Invoke-Install([string]$Label, [string]$Tasks = 'desktopicon', [switch]$ExpectFailure) {
+function Invoke-Install([string]$Label, [string]$Tasks = 'firewall', [switch]$ExpectFailure) {
     $log = Join-Path $OutputDir ($Label + '-setup.log')
     Write-Host "[START] $Label"
     $log = [System.IO.Path]::GetFullPath($log)
@@ -409,12 +409,24 @@ function Test-Application([string]$Label) {
 }
 
 function Assert-Shortcuts {
-    $desktopLink = Get-ChildItem -Path (Join-Path $env:PUBLIC 'Desktop') -Filter 'Attendance System*' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $desktopLink) { throw 'Desktop shortcut was not created.' }
-    if (Get-ChildItem -Path (Join-Path $env:PUBLIC 'Desktop') -Filter 'AttendanceSystem*.exe' -ErrorAction SilentlyContinue) { throw 'Application binaries were placed on the desktop.' }
-    $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Attendance System'
-    $startLink = Get-ChildItem -Path $startMenu -Filter 'Attendance System*' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $startLink) { throw 'Start Menu shortcut was not created.' }
+    $desktopDir = Join-Path $env:PUBLIC 'Desktop'
+    $desktopLinks = @(Get-ChildItem -Path $desktopDir -Filter 'AAA Attendance*.lnk' -ErrorAction SilentlyContinue)
+    if ($desktopLinks.Count -ne 1) { throw 'Expected exactly one AAA Attendance desktop shortcut.' }
+    if (Get-ChildItem -Path $desktopDir -Filter 'Attendance System*.lnk' -ErrorAction SilentlyContinue) { throw 'A legacy desktop shortcut was left behind.' }
+    if (Get-ChildItem -Path $desktopDir -Filter 'AttendanceSystem*.exe' -ErrorAction SilentlyContinue) { throw 'Application binaries were placed on the desktop.' }
+    $startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\AAA Attendance'
+    $startLinks = @(Get-ChildItem -Path $startMenu -Filter 'AAA Attendance*.lnk' -ErrorAction SilentlyContinue)
+    if ($startLinks.Count -ne 1) { throw 'Expected exactly one AAA Attendance Start Menu shortcut.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $AppDir 'Installer\Launch-AttendanceSystem.ps1'))) { throw 'Installed one-click launcher is missing.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $AppDir 'Branding\aaa-logo.ico'))) { throw 'Installed AAA icon is missing.' }
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($link in @($desktopLinks[0], $startLinks[0])) {
+        $shortcut = $shell.CreateShortcut($link.FullName)
+        if ((Split-Path -Leaf $shortcut.TargetPath) -ne 'powershell.exe') { throw 'Shortcut does not target the installed launcher through Windows PowerShell.' }
+        if ($shortcut.Arguments -notmatch 'Launch-AttendanceSystem\.ps1' -or $shortcut.Arguments -notmatch 'install-url\.txt') { throw 'Shortcut arguments do not invoke the installed launcher and its configuration file.' }
+        if ($shortcut.WorkingDirectory -ne $AppDir) { throw 'Shortcut working directory is not the installed application directory.' }
+        if ($shortcut.IconLocation -notmatch 'Branding\\aaa-logo\.ico') { throw 'Shortcut does not use the original AAA icon.' }
+    }
     Record 'shortcuts' PASS
 }
 
@@ -581,7 +593,7 @@ try {
     Set-Content -LiteralPath $photoMarker -Value 'preserve-me' -Encoding ASCII
     Set-Content -LiteralPath $snapshotMarker -Value 'preserve-me' -Encoding ASCII
 
-    $null = Invoke-Install 'repair-install' 'desktopicon,firewall'
+    $null = Invoke-Install 'repair-install' 'firewall'
     Test-Application 'repair'
     Assert-NetworkMode 'repair' 'lan'
     Assert-Database 'repair'
@@ -598,7 +610,7 @@ try {
     $configurationBeforeRepeat = Get-ConfigurationSnapshot
     $secretsBeforeRepeat = Get-SecretFingerprints
 
-    $null = Invoke-Install 'repair-install-repeat' 'desktopicon,firewall'
+    $null = Invoke-Install 'repair-install-repeat' 'firewall'
     Test-Application 'repair-repeat'
     Assert-NetworkMode 'repair-repeat' 'lan'
     Assert-Database 'repair-repeat'
@@ -633,7 +645,7 @@ try {
     Move-Item -LiteralPath $backupDir -Destination $savedBackupDir -Force
     try {
         Set-Content -LiteralPath $backupDir -Value 'acceptance backup failure' -Encoding ASCII
-        $failureLog = Invoke-Install 'backup-failure-install' 'desktopicon' -ExpectFailure
+        $failureLog = Invoke-Install 'backup-failure-install' -ExpectFailure
         $failureText = Get-Content -LiteralPath $failureLog -Raw
         if ($failureText -notmatch '\[pre-upgrade-backup\] ERROR') { throw 'The pre-upgrade backup failure was not reported by the installer.' }
         if ($failureText -match 'Stage started: database-migrations') { throw 'Database migrations started after a pre-upgrade backup failure.' }
@@ -708,7 +720,7 @@ try {
     Stop-Service -Name 'AttendanceSystemWorker' -Force -ErrorAction Stop
     $configPath = Join-Path $DataDir 'config\appsettings.Production.json'
     Move-Item -LiteralPath $configPath -Destination ($configPath + '.removed-for-recovery-test') -Force
-    $recoveryLog = Invoke-Install 'recovery-install' 'desktopicon,firewall'
+    $recoveryLog = Invoke-Install 'recovery-install' 'firewall'
     Test-Application 'recovery'
     Assert-Database 'recovery'
     $port = Get-AppPort

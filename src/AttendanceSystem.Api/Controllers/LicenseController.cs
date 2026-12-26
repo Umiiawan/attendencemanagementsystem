@@ -14,14 +14,24 @@ public sealed class LicenseController(
     ILicenseService license,
     ILicenseManagementService management,
     IOwnerSubscriptionService subscriptions,
+    ILicenseEnforcement enforcement,
     OwnerActivationLimiter activationLimiter,
     IAuditService audit,
     ILogger<LicenseController> logger) : ControllerBase
 {
-    [HttpGet("status")]
+    /// <summary>Minimal non-sensitive access state for all authenticated accounts.</summary>
+    [HttpGet("access-state")]
+    public async Task<IActionResult> AccessState(CancellationToken ct)
+    {
+        var state = await enforcement.GetAsync(ct);
+        return Ok(new LicenseAccessStateDto(!state.AllowManagementWrites, state.AllowReporting,
+            "This operation is currently unavailable. Please contact your system administrator."));
+    }
+
+    [HttpGet("status"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> Status(CancellationToken ct) => Ok(await license.GetStatusAsync(ct));
 
-    [HttpGet("hwid")]
+    [HttpGet("hwid"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> HardwareId(CancellationToken ct) => Ok(new { hardwareId = await management.GetHardwareIdAsync(ct) });
 
     [HttpPost("import"), Authorize(Policy = "AdminOnly"), Consumes("multipart/form-data")]
@@ -37,14 +47,15 @@ public sealed class LicenseController(
     }
 
     /// <summary>
-    /// Owner-controlled renewal. Available to any authenticated account while the subscription is expired;
-    /// the backend verifies the credential, extends the term atomically and returns fresh license status.
+    /// Owner-controlled renewal for administrators only. The backend verifies the credential, extends the term
+    /// atomically and returns fresh license status. Normal users receive no activation or renewal surface.
     /// </summary>
-    [HttpPost("renew")]
+    [HttpPost("renew"), Authorize(Policy = "AdminOnly")]
     [RequestSizeLimit(4_096)]
     public async Task<IActionResult> Renew([FromBody] OwnerCredentialRequest request, CancellationToken ct)
     {
         var userId = Guid.TryParse(User.FindFirstValue("sub"), out var parsed) ? parsed : (Guid?)null;
+        if (userId is null) return Unauthorized();
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
         var key = $"renew|{userId?.ToString() ?? ip ?? "unknown"}";
         var ipKey = $"renew-ip|{ip ?? "unknown"}";
@@ -57,6 +68,8 @@ public sealed class LicenseController(
         var result = await subscriptions.ApplyAsync(request, userId, ip, ct);
         switch (result.Outcome)
         {
+            case SubscriptionApplyOutcome.AdministratorRequired:
+                return Forbid();
             case SubscriptionApplyOutcome.InvalidCredential:
                 activationLimiter.RegisterFailure(key);
                 activationLimiter.RegisterFailure(ipKey);
@@ -100,7 +113,7 @@ public sealed class LicenseController(
         catch (KeyNotFoundException) { return NotFound(); }
     }
 
-    [HttpPost("renewal-request")]
+    [HttpPost("renewal-request"), Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> Renewal([FromBody] RenewalRequestDto request, CancellationToken ct)
         => StatusCode(201, await management.RequestRenewalAsync(request.CustomerName, request.Notes, ct));
 

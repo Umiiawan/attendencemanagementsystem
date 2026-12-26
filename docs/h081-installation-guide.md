@@ -1,4 +1,4 @@
-# Attendance System 1.2.0 — offline Windows installation guide
+# AAA Attendance Management System 1.2.0 — offline Windows installation guide
 
 This guide covers the Inno Setup 6 one-click installer for Windows 10 1809+ / Windows 11 x64. The installer is
 prepared from the existing repository installer source. A compiled Windows installer executable is produced only on a
@@ -11,15 +11,16 @@ Windows build machine or the GitHub Windows runner; see `installer/README.md` an
 - PostgreSQL **16.16** x64 server binaries, `initdb`, `pg_ctl`, `pg_dump`, `pg_restore` and required share/runtime files.
 - Microsoft Visual C++ 2015-2022 x64 runtime.
 - SkiaSharp native Windows library (`libSkiaSharp.dll`) for employee photo/image processing.
-- Compiled EF Core migrations (10 at this candidate baseline), licensing components, PowerShell install helpers and customer docs.
+- Compiled EF Core migrations (13 at this baseline), licensing components, PowerShell install/launcher helpers, the AAA icon and customer docs.
 
 ## Customer installation
 
 1. Copy `AttendanceSystem-Setup-x64.exe` to the Windows computer. No internet connection is required.
 2. Right-click and **Run as administrator**.
 3. Choose the installation folder (default `C:\AttendanceSystem`).
-4. Choose whether to create the desktop shortcut and whether to explicitly allow LAN browsers. **LAN is
-   off by default**; the default API binding is `127.0.0.1` and no firewall rule is created.
+4. Choose whether to explicitly allow LAN browsers. **LAN is off by default**; the default API binding is
+   `127.0.0.1` and no firewall rule is created. The branded **AAA Attendance** desktop and Start Menu shortcuts are
+   created automatically.
 5. The installer checks architecture, disk space, pending restart, ports and existing PostgreSQL services.
 6. It stops prior Attendance System services, installs the new binaries, extracts PostgreSQL, preserves an existing
    cluster/data directory under `C:\ProgramData\AttendanceSystem\PostgreSQL\data` (or initializes one on a fresh
@@ -33,7 +34,8 @@ Windows build machine or the GitHub Windows runner; see `installer/README.md` an
    Repair/upgrade reuses existing service registrations and effective application configuration. It does not delete
    service registrations or silently regenerate existing database, JWT or device credentials.
 7. Installation succeeds only when PostgreSQL, the API health endpoint, the frontend and the activation screen pass.
-   If a required service is unhealthy, the installer reports failure and leaves diagnostics.
+   If a required service is unhealthy, the installer reports failure and leaves diagnostics. The Finish page offers an
+   unchecked **Launch AAA Attendance** option.
 
 Installed layout:
 
@@ -43,7 +45,8 @@ C:\AttendanceSystem\
   Worker\                 self-contained Worker
   Setup\                  customer Setup utility
   PostgreSQL\             bundled PostgreSQL runtime
-  Installer\              install/uninstall helpers
+  Installer\              install/uninstall and one-click launcher helpers
+  Branding\               original AAA icon and wizard image
   Docs\                   installation, licenses and notices
 C:\ProgramData\AttendanceSystem\
   config\                 protected production configuration
@@ -57,7 +60,9 @@ C:\ProgramData\AttendanceSystem\
 
 ## First run
 
-1. Open the installed shortcut. It opens `http://localhost:<port>/onboarding`.
+1. Double-click the **AAA Attendance** desktop or Start Menu shortcut. The installed launcher checks/starts the
+   required services, waits for the local health endpoint and opens the configured application URL. The application
+   shows login or first-run onboarding.
 2. The software owner enters the confidential owner activation credential. Only its BCrypt verifier is installed;
    no plaintext credential is shipped.
 3. The customer creates the one-time administrator account. Public signup closes after the first administrator.
@@ -77,9 +82,10 @@ C:\ProgramData\AttendanceSystem\
 ## Silent install
 
 ```powershell
-AttendanceSystem-Setup-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon"
+AttendanceSystem-Setup-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+# The branded desktop and Start Menu shortcuts are created regardless of tasks.
 # Explicit LAN opt-in:
-AttendanceSystem-Setup-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="desktopicon,firewall"
+AttendanceSystem-Setup-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="firewall"
 ```
 
 ## Failure reporting
