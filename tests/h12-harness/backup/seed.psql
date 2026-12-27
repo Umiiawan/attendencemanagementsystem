@@ -1,0 +1,17 @@
+\set ON_ERROR_STOP on
+BEGIN;
+INSERT INTO departments(id,name) VALUES (md5('dr-dept')::uuid,'Synthetic Department');
+UPDATE employees SET department_id=md5('dr-dept')::uuid;
+INSERT INTO holiday_calendars(id,name) VALUES(md5('dr-calendar')::uuid,'Synthetic Calendar');
+INSERT INTO holidays(id,calendar_id,date,name) VALUES(md5('dr-holiday')::uuid,md5('dr-calendar')::uuid,'2026-12-25','Synthetic Holiday');
+UPDATE shifts SET holiday_calendar_id=md5('dr-calendar')::uuid;
+INSERT INTO devices(id,name,brand,protocol,ip_address,port,is_enabled,scheduled_sync_enabled)
+VALUES(md5('dr-device')::uuid,'Disabled Synthetic Device','ZKTeco','zkteco','127.0.0.1',4370,false,false);
+INSERT INTO employee_device_sync(id,employee_id,device_id,device_user_id)
+SELECT md5('dr-mapping')::uuid,id,md5('dr-device')::uuid,'synthetic-1' FROM employees ORDER BY emp_code LIMIT 1;
+INSERT INTO device_notifications(id,category,created_at,message,severity,title,device_id)
+VALUES(md5('dr-notification')::uuid,'synthetic',now(),'Synthetic recovery fixture','info','Synthetic notification',md5('dr-device')::uuid);
+UPDATE employees SET photo_storage_key=id::text||'/'||md5('dr-photo')::uuid::text||'.png',photo_content_type='image/png',photo_size_bytes=0 WHERE emp_code='PERF0001';
+INSERT INTO attendance_snapshots(id,attendance_log_id,employee_id,captured_at,created_at,attempts,content_type,storage_key)
+SELECT md5('dr-snapshot')::uuid,id,employee_id,now(),now(),0,'image/jpeg',md5('dr-snapshot')||'.jpg' FROM attendance_logs ORDER BY id LIMIT 1;
+COMMIT;

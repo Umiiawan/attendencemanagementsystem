@@ -82,3 +82,88 @@ Canonical source now loads exact validated synchronous external theme-init.js; n
 
 ### H12.4A live reporting observation — 2026-12-27
 User confirmed macOS Chrome monthly UI/PDF and WPS Office XLSX show identical monthly totals (7 recorded, 2 present, 5 absent, 1 late, 81 work minutes, 24 overtime minutes). This does not close H12.3 browser acceptance: previously accepted 33 checks remain historical; 11 adapted suites and 2 licensing suites remain pending. No new browser execution by the agent. Live screenshots and reports stay local.
+
+## H12.3I — current-source isolated remaining regression (2026-12-27)
+
+**PARTIAL / Docker runtime blocked.** Prior 33 accepted explicit browser checks remain historical: visual 14, onboarding 6, RBAC 4, Sprint A 9. Reverified protected evidence hashes, exact Sprint A marker, visual log/result/fixture, previous 24 evidence contract, and 25 DR file hashes. Current dist differs (lazy routes/branding/report/licensing changes); do not relabel historical results as current source. No security or DR runtime repetition.
+
+New runner `tests/h12-harness/browser/run.sh` verifies the exact accepted legacy browser image and current H12.7A runtime image; current frontend is built separately from historical dist, narrow local Docker overlay uses cached immutable runtime artifacts, existing curated browser test context and isolated synthetic per-suite DB/credentials, no external network or live device access. Checks exact historical context and guard-overlay digests. Full source/harness key, exact runtime image and per-suite hashed receipt protect resumption; only fully passed suites can resume, no skipped/failing check accepted. Run all 13 outstanding suites (Sprint C/D, Phase6, H074 regression/worker, H09 discovery/auth/fingerprinting/incomplete/verified, H094 Dahua, Sprint E/F) and a targeted current-source suite. Sprint A not repeated.
+
+- H074 worker: explicitly set fixture device IANA timezone Asia/Karachi; retain live event/actual worker/dedupe/outbox/state assertions. H09 auth: exact current success dialog wording and successful actual HTTP outcome required; no weaker result/longer timeout. Sprint D: current explicit assignment/card/protocol/KPI selectors, RBAC users with explicit scoped permissions, current unauthorized route/account menu. H09 incomplete: controlled pause/resume of exact owned isolated API while real scan is pending, across existing deadline; original Incomplete and UI partial-results assertions retained, no production timeout changes. This tests scheduler interruption, not physical LAN acceptance.
+- Sprint E/F staging migrates unsafe fixed host DB/process/key assumptions to fresh isolated DB, owned PID lifecycle, real vendor signed files, authenticated license status/request/import, anonymous/non-admin denial and pre/post-bootstrap limiter expectations. Legacy expiry simulations run before enrollment; after explicitly reviewed synthetic enrollment, actual owner renewal and tampered claim failure are checked in UI. Installer source guards retained. This staged migration is not yet runtime-proven.
+- Current-source target: lazy protected pages, backup policy/restore notice, pinned/unpinned hostname registration, scoped Admin/User/photo access and direct route denial, responsive dashboard and revoked session; report PDF/XLSX and real worker/live observation remain in legacy suites. Actual production UI defect corrected: IntegrityInvalid now displays distinct owner recovery heading/warning and no ordinary renewal form. No changes to backend enforcement. Additional compatibility defects may be exposed by runtime.
+- Static evidence `.config/logs/h12/h123i-static.M0EGzGNA/`: TypeScript PASS, isolated Vite build exit 0 (2.35s), source JS, Python and Bash syntax + staged exact-context validation PASS; git whitespace clean. Managed Docker preflight exit 2 at `.config/logs/h12/h123i-local.z5nD8Iyn`, no containers/suites launched. New browser runtime PASS 0; all 13 legacy suites and targeted current-source suite pending. Partial attempts retained. Exact Mac command: `cd ~/Desktop/attendenceoffline && /bin/bash tests/h12-harness/browser/run.sh`. Do not use legacy live-cloning launcher; do not start H13 or change live data/license/app.
+
+## H12.3J — consolidated remaining browser recovery (2026-12-27)
+
+**PARTIAL.** Evidence `.config/logs/h12/h123i-local.nPkRAUCR`: H09 Auth 14, Fingerprinting 13, Incomplete 2, Sprint F 22 = **51 current-source explicit accepted checks**. Verified each receipt/image ID, all receipt file hashes, exit 0/no OOM, isolation, suite-complete, exact source key `a3a26ec5f9b6e0bd151dc15b02a46ba03f6af9bf930ff1235265253c928d68af`, original curated context and exact result lines. The earlier 33 checks remain historical (total 84 distinct accepted observations, not one full current regression). No successful suite repeated. Ten failing containers exited 1; partial passes within them are diagnostic only.
+
+| Suite | Exact failure / classification | Targeted recovery |
+|---|---|---|
+| H074 worker | Worker imported one punch, browser showed employee but not Face; invalid synthetic fixture. Current decoder expects verification byte/status 15=face and direction/punch 0=in; old fixture had status 0 and punch 3 (password/in), generated UTC wall time for Asia/Karachi device. | Explicit fixture record Face/in and device-local reference time; scope UI assertion to spotlight; retain no-refresh, dedupe/outbox/device status and add stored verification/direction assertion. |
+| Sprint C | Employee create/assign: unscoped General matched three elements; outdated locator. Other observed passes include daily/monthly, report PDF/XLSX and credentials. | Assert General in exact newly created employee row. |
+| Sprint D | RBAC direct route correctly reached standalone unauthorized page, then tried nonexistent header account menu; outdated selector. | Use actual page's Sign out action; retain unauthorized status, API 403 and scoped Guard checks. |
+| Phase 6 | Logout tried old named account and menuitem, caught errors; outdated selectors. | Current User account button and Sign out button, no swallowed click errors, require login redirect. |
+| H074 regression | Photo preview exact label matched paragraph and definition; selector ambiguity. | Scope to metadata definition; scan completion uses unchanged 65s coordinator deadline plus polling latency, no production timeout increase. |
+| H09 discovery | After toggling off/on, draft remains unsaved and Scan devices correctly disabled; invalid prerequisite. | Save actual UI policy, require PUT success, then scan; wait for exact Completed within existing coordinator bound plus polling latency. Retain empty result/diagnose/cancel assertions (SKIP still fails suite acceptance). |
+| H09 verified | Two exact Protocol verified badges, strict-mode ambiguity. | Require both observed candidate/protocol verification badges and retain approval/persistence checks. |
+| H094 Dahua | Auth dialog waited obsolete success wording; selector/assertion mismatch, HTTP outcome not independently established from 200 alone. | Same exact current dialog wording as accepted H09 Auth and require actual response succeeded for both positive submissions. Retain negative credentials/rate-limit/registration checks. |
+| Sprint E | Vendor loopback server served attendance SPA assets from API working directory, vendor heading timeout; second scenario missing generated gui.lic is cascading fixture/environment failure. | Include exact project-owned vendor HTML only in isolated vendor server wwwroot, launch from vendor directory, verify HTTP root heading before browser. Existing RSA/vendor tests unchanged; remaining RSA flow not runtime-proven. |
+| Current source | Pinned registration HTTP 201 then Node Fetch Response.ok() TypeError; assertion API misuse. | Use boolean Response.ok for all native Fetch calls; maintain denial, media, responsive, RBAC and revocation assertions. |
+
+No confirmed production application defect established from these failures; targeted recovery is harness-only, no backend/frontend source change, no vendor protocol or security control change. Cached prior exact image `sha256:3c3256d2673189a0c40733469ad13c07e45e2d2a3278bf86212c6fe29065f3ca` is the sole recovery parent; overlay only changed failed-suite scripts, isolated runtime and vendor HTML; no frontend rebuild or dependency install. Old source key and accepted suite receipts unchanged. Separate recovery key and per-suite exact-image receipts; shared prior runner lock prevents concurrent execution, owner-tagged cleanup and protected diagnostics retained. No automatic skip of failed checks or acceptance for partial passes.
+
+Static evidence `.config/logs/h12/h123j-static.8J3otRZS`: exact source/context verification, staged JS/Python/Bash syntax and offline wire byte/parser check PASS; git whitespace PASS. Managed Docker preflight `.config/logs/h12/h123j-local.wtep14nw` exit 2, no containers launched. **New recovery runtime PASS 0; all ten suites pending**, including any later failures not reached by prior attempts. Exact Mac command: `cd ~/Desktop/attendenceoffline && /bin/bash tests/h12-harness/browser-recovery/run.sh`. If cached image missing, restore exact image instead of silently rebuilding unrelated dependencies. Preserve all previous wider security/DR/physical/Windows gates. No live data/app/device, Git mutation or H13.
+
+## H12.3K — final discovery recovery (2026-12-27)
+
+**PARTIAL.** Verified immutable H12.3J run `.config/logs/h12/h123j-local.40udaIJs`, source/recovery fingerprints, exact image, nine per-suite receipts, file digests, isolated exit 0/no OOM and explicit check counts:
+
+| Suite | Accepted checks |
+|---|---:|
+| H074 worker attendance | 2 |
+| Sprint C | 34 |
+| Sprint D | 8 |
+| Phase 6 | 20 |
+| H074 regression | 14 |
+| H09 verified protocol | 5 |
+| H094 Dahua | 14 |
+| Sprint E | 3 |
+| Current-source compatibility | 7 |
+| **Newly accepted** | **107** |
+
+Prior H12.3I 51 current-source checks verified, plus 33 historical checks preserved: **158 current-source explicit observations + 33 historical = 191 accepted observations**, not a single full current-tree regression. No successful suite repeated. Current-source smoke and Sprint E/F are accepted for the recorded isolated contract; wider physical/Windows checks remain separate.
+
+Only H09 discovery remains: eight intermediate passes are diagnostic, not accepted. Exact failure was the retired `Quick Actions` heading after returning to Overview; dashboard and diagnose HTTP responses were 200. Classification: obsolete assertion, no confirmed application defect. New harness-only overlay requires selected Overview, visible Fleet availability and Synchronization activity headings, and actual successful cancellation POST plus exact Cancelled result (no skip/catch). Preserves all ten check names and existing time bounds. No app source changed.
+
+Original recovery key `19c98fe8755135c20a2683df4e1a2f417df42b36e1a7f83667702d052872b529`, image `sha256:a806f8e9f1e4cfef9b84ba17590225787c95be85b28cc497bb9d1e9f1be8d1b7` preserved. New separate overlay/receipt, shared lock, no dependency rebuild, exact parent, network-none synthetic DB, protected diagnostics. Static stage and syntax validation PASS: `.config/logs/h12/h123k-static.SKpqFgpA`. Managed Docker preflight blocked (exit 2): `.config/logs/h12/h123k-local.n6dDXBQv`; zero new accepted runtime checks. Cancellation runtime remains unverified. Run only:
+
+```bash
+cd ~/Desktop/attendenceoffline && /bin/bash tests/h12-harness/browser-final/run.sh
+```
+
+Require all ten explicit PASS lines and valid receipt before acceptance; preserve the other 191 observations regardless of outcome. If exact image is missing, restore it rather than silently rebuilding. No production interaction.
+
+## H12.3 final acceptance — 2026-12-27
+
+**PASS for the verified configured browser acceptance scope.** Final protected run `.config/logs/h12/h123k-local.XIBXf7lt` and exact receipt verified: final key `e0bc0b5a3b44d2e81137612a7f428d8b56be9c0dc8c4dd7ca024462ee32d1916`, image `sha256:ef28b7225c6f9a6348caeb874c2421a17d13f73cbdf79262ff853d2d774a2b1f`, all receipt file hashes, exit 0/no OOM, network-none/nonprivileged isolation. H09 discovery **10/10**, including successful Overview return and cancellation; no partial observations counted.
+
+| Current-source configured suite | Accepted observations |
+|---|---:|
+| H09 Auth | 14 |
+| H09 Fingerprinting | 13 |
+| H09 Incomplete | 2 |
+| Sprint F | 22 |
+| H074 Worker attendance | 2 |
+| Sprint C | 34 |
+| Sprint D | 8 |
+| Phase 6 | 20 |
+| H074 regression | 14 |
+| H09 verified protocol | 5 |
+| H094 Dahua | 14 |
+| Sprint E | 3 |
+| Current-source compatibility | 7 |
+| H09 discovery | 10 |
+| **14/14 suites** | **168** |
+
+Historical evidence reverified separately: visual 14, onboarding 6, RBAC 4, Sprint A 9 = **33**. Total **201 accepted observations** (168 current-source, 33 historical); no successful runtime tests repeated. Source/image/receipt verification retained across the three current-source runs, rather than treating them as a single new full regression. Supersedes all prior pending browser counts. Physical device acceptance, broader security/DR/performance and Windows deployment gates remain separate. No unrestricted production-readiness claim.

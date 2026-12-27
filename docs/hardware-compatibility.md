@@ -71,4 +71,4 @@ No specific ZKTeco model or firmware version is claimed; physical hardware is **
   buffered read commands is explicitly rejected rather than simulated. Employee/card/door writes, enrollment and
   ADMS are not implemented. Physical hardware remains unverified.
 - Device destinations are now restricted to local networks by default; public addresses require an explicit
-  administrator opt-in (`Devices:AllowPublicAddresses`), hostnames require `Devices:AllowedHostnames`.
+  administrator opt-in (`Devices:AllowPublicAddresses`), hostnames require both `Devices:AllowedHostnames` and an explicit local literal IP in `Devices:HostnamePins` (H12.7; no DNS lookup by device transports). Adapters documented as literal-IP-only retain that restriction.

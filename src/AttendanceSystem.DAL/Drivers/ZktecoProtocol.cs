@@ -42,8 +42,8 @@ internal sealed class ZktecoSession : IAsyncDisposable
             throw new ZktecoProtocolException(DeviceErrorCode.UnsupportedOperation, "Unsupported ZKTeco transport; select TCP or explicit UDP diagnostics.");
         if (connection.Port is < 1 or > 65535)
             throw new ZktecoProtocolException(DeviceErrorCode.InvalidCredentials, "Device port is invalid.");
-        if (string.IsNullOrWhiteSpace(connection.IpAddress))
-            throw new ZktecoProtocolException(DeviceErrorCode.InvalidCredentials, "Device address is missing.");
+        if (!DeviceEndpoint.TryGetAddress(connection, out var endpoint))
+            throw new ZktecoProtocolException(DeviceErrorCode.InvalidCredentials, "Device address is missing or not pinned.");
 
         var timeout = Math.Clamp(connection.TimeoutSeconds <= 0 ? 5 : connection.TimeoutSeconds, 1, 120);
         if (connection.SourceAddress is not null &&
@@ -59,17 +59,17 @@ internal sealed class ZktecoSession : IAsyncDisposable
             if (udp)
             {
                 // UDP verification is explicit, unicast and restricted to the selected peer.
-                if (!IPAddress.TryParse(connection.IpAddress, out var peer) || peer.AddressFamily != AddressFamily.InterNetwork)
+                if (endpoint.AddressFamily != AddressFamily.InterNetwork)
                     throw new ZktecoProtocolException(DeviceErrorCode.InvalidCredentials, "UDP diagnostics require an IPv4 address.");
                 datagram = new UdpClient(new IPEndPoint(connection.SourceAddress is null ? IPAddress.Any : IPAddress.Parse(connection.SourceAddress), 0));
-                datagram.Connect(peer, connection.Port);
+                datagram.Connect(endpoint, connection.Port);
                 session = new ZktecoSession(null, null, datagram, timeout, logger);
             }
             else
             {
                 client = connection.SourceAddress is null ? new TcpClient() : new TcpClient(new IPEndPoint(IPAddress.Parse(connection.SourceAddress), 0));
                 client.NoDelay = true;
-                await client.ConnectAsync(connection.IpAddress, connection.Port, connectCts.Token);
+                await client.ConnectAsync(endpoint, connection.Port, connectCts.Token);
                 session = new ZktecoSession(client, client.GetStream(), null, timeout, logger);
             }
             await session.AuthenticateAsync(connection, ct);

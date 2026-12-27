@@ -11,7 +11,7 @@ namespace AttendanceSystem.Infrastructure.Security;
 /// <c>config_json</c> fields for installations created before Phase 2. Never logs or returns values
 /// outside the driver call path.
 /// </summary>
-public sealed class DeviceCredentialResolver(IDeviceCredentialProtector protector, ILogger<DeviceCredentialResolver> logger)
+public sealed class DeviceCredentialResolver(IDeviceCredentialProtector protector, ILogger<DeviceCredentialResolver> logger, IDeviceNetworkPolicy? networkPolicy = null)
 {
     public DeviceCredentialValues Resolve(AppDevice device)
     {
@@ -45,9 +45,11 @@ public sealed class DeviceCredentialResolver(IDeviceCredentialProtector protecto
 
     public DeviceConnection Connection(AppDevice device)
     {
+        var decision = (networkPolicy ?? new DeviceNetworkPolicy([], false)).Validate(device.IpAddress);
+        if (!decision.Allowed) throw new InvalidOperationException(decision.Message);
         var credentials = Resolve(device);
         return new DeviceConnection(device.IpAddress, device.Port, device.Protocol, credentials.Username, credentials.Password,
-            Math.Clamp(device.TimeoutSeconds <= 0 ? 5 : device.TimeoutSeconds, 1, 120), device.TimeZone, credentials.CommunicationKey, VendorDeviceId: device.SerialNumber);
+            Math.Clamp(device.TimeoutSeconds <= 0 ? 5 : device.TimeoutSeconds, 1, 120), device.TimeZone, credentials.CommunicationKey, VendorDeviceId: device.SerialNumber, PinnedAddress: decision.PinnedAddress);
     }
 
     public static string Serialize(DeviceCredentialValues values)

@@ -16,9 +16,11 @@ internal sealed class BoundedDeviceHttpClient(ILogger _logger, HttpMessageHandle
     private HttpClient Client(DeviceConnection connection)
     {
         if (_client is not null) return _client;
-        if (_handler is null && connection.SourceAddress is not null)
+        if (_handler is null && (connection.SourceAddress is not null || connection.PinnedAddress is not null))
         {
-            if (!IPAddress.TryParse(connection.SourceAddress, out var source) || source.AddressFamily != AddressFamily.InterNetwork)
+            IPAddress? source = null;
+            if (connection.SourceAddress is not null &&
+                (!IPAddress.TryParse(connection.SourceAddress, out source) || source.AddressFamily != AddressFamily.InterNetwork))
                 throw new ArgumentException("Selected network source address is invalid.");
             var sockets = new SocketsHttpHandler
             {
@@ -26,11 +28,18 @@ internal sealed class BoundedDeviceHttpClient(ILogger _logger, HttpMessageHandle
                 UseProxy = false,
                 ConnectCallback = async (context, token) =>
                 {
-                    var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    if (context.DnsEndPoint.Port != connection.Port ||
+                        (!IPAddress.TryParse(connection.IpAddress, out _) &&
+                         !string.Equals(context.DnsEndPoint.Host, connection.IpAddress, StringComparison.OrdinalIgnoreCase)) ||
+                        !DeviceEndpoint.TryGetAddress(connection, out var endpoint))
+                        throw new IOException("Device endpoint is not pinned.");
+                    if (source is not null && source.AddressFamily != endpoint.AddressFamily)
+                        throw new IOException("Device endpoint does not match the selected source address family.");
+                    var socket = new Socket(endpoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                     try
                     {
-                        socket.Bind(new IPEndPoint(source, 0));
-                        await socket.ConnectAsync(context.DnsEndPoint, token);
+                        if (source is not null) socket.Bind(new IPEndPoint(source, 0));
+                        await socket.ConnectAsync(new IPEndPoint(endpoint, connection.Port), token);
                         return new NetworkStream(socket, ownsSocket: true);
                     }
                     catch { socket.Dispose(); throw; }
@@ -151,6 +160,7 @@ internal sealed class BoundedDeviceHttpClient(ILogger _logger, HttpMessageHandle
         if (connection.Port is < 1 or > 65535) { error = "Device port is invalid."; return false; }
         if (string.IsNullOrWhiteSpace(connection.IpAddress)) { error = "Device address is missing."; return false; }
         var scheme = Scheme(connection);
+        if (!DeviceEndpoint.TryGetAddress(connection, out _)) { error = "Device address requires a valid literal endpoint or hostname pin."; return false; }
         if (IPAddress.TryParse(connection.IpAddress, out var address))
         {
             var split = path.Split('?', 2);
@@ -159,7 +169,8 @@ internal sealed class BoundedDeviceHttpClient(ILogger _logger, HttpMessageHandle
             uri = builder.Uri;
             return true;
         }
-        if (!Uri.TryCreate($"{scheme}://{connection.IpAddress}:{connection.Port}{path}", UriKind.Absolute, out var built))
+        if (Uri.CheckHostName(connection.IpAddress) != UriHostNameType.Dns ||
+            !Uri.TryCreate($"{scheme}://{connection.IpAddress}:{connection.Port}{path}", UriKind.Absolute, out var built))
         {
             error = "Device hostname is invalid.";
             return false;

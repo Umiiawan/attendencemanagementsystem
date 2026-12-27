@@ -1,3 +1,4 @@
+using AttendanceSystem.Application.Services;
 using AttendanceSystem.Application.Abstractions;
 using AttendanceSystem.Application.Licensing;
 using AttendanceSystem.Infrastructure.Persistence;
@@ -24,6 +25,9 @@ public sealed class OwnerSubscriptionService(
 
     public async Task<SubscriptionState> GetStateAsync(CancellationToken cancellationToken = default)
     {
+        if ((await LicenseIntegritySeal.ForDatabaseAsync(configuration, db, cancellationToken)).Enabled &&
+            (await license.GetStatusAsync(cancellationToken)).Status is "IntegrityInvalid" or "ClockRollback")
+            return new SubscriptionState(false, null, null, null, 0);
         var row = await db.Subscriptions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, cancellationToken);
         return row is null
             ? new SubscriptionState(false, null, null, null, 0)
@@ -38,6 +42,10 @@ public sealed class OwnerSubscriptionService(
         if (string.Equals(status.Status, "ClockRollback", StringComparison.OrdinalIgnoreCase))
             return new SubscriptionApplyResult(SubscriptionApplyOutcome.ClockRollback, status.ExpiresAt, 0,
                 "The system clock moved backwards. Correct the server time before activating or renewing.");
+
+        if (status.Status == "IntegrityInvalid")
+            return new SubscriptionApplyResult(SubscriptionApplyOutcome.NotConfigured, null, 0,
+                "License integrity validation failed; contact the software owner.");
 
         var hashPath = OwnerCredentialFile.ResolvePath(configuration);
         if (!OwnerCredentialFile.IsConfigured(hashPath))
@@ -68,6 +76,15 @@ public sealed class OwnerSubscriptionService(
             (actorUserId is not null && !await db.Users.AnyAsync(x => x.Id == actorUserId && x.Role == "admin" && x.IsActive, cancellationToken)))
             return new SubscriptionApplyResult(SubscriptionApplyOutcome.AdministratorRequired, null, 0,
                 "Sign in as an administrator to renew the subscription.");
+
+        var seal = await LicenseIntegritySeal.ForDatabaseAsync(configuration, db, cancellationToken);
+        var hardwareId = seal.Enabled && license is ILicenseManagementService management
+            ? await management.GetHardwareIdAsync(cancellationToken) : "";
+        var verified = seal.Enabled ? seal.Verify(await LicenseIntegritySeal.CaptureAsync(db, cancellationToken), hardwareId, DateTimeOffset.UtcNow)
+            : new LicenseIntegritySeal.Verification(true, false, null);
+        if (!verified.Valid)
+            return new SubscriptionApplyResult(SubscriptionApplyOutcome.NotConfigured, null, 0,
+                "License integrity validation failed; contact the software owner.");
 
         var existingEvent = await db.SubscriptionEvents.AsNoTracking()
             .SingleOrDefaultAsync(x => x.RequestId == requestId, cancellationToken);
@@ -124,6 +141,7 @@ public sealed class OwnerSubscriptionService(
             logger.LogWarning(exception, "Unable to write subscription audit event {RequestId}", requestId);
         }
 
+        if (seal.Enabled) seal.CommitAuthorizedMutation(verified, await LicenseIntegritySeal.CaptureAsync(db, cancellationToken), hardwareId, DateTimeOffset.UtcNow);
         await transaction.CommitAsync(cancellationToken);
         var days = DaysRemaining(newExpiry);
         return new SubscriptionApplyResult(activated ? SubscriptionApplyOutcome.Activated : SubscriptionApplyOutcome.Renewed,

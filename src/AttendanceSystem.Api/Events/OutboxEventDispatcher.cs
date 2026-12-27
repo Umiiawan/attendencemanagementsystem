@@ -29,13 +29,13 @@ public sealed class OutboxEventDispatcher(
         using var timer = new PeriodicTimer(pollInterval);
         do
         {
-            try { await DispatchBatchAsync(stoppingToken); }
+            try { await OutboxBatchDrain.RunAsync(DispatchBatchAsync, stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception exception) { logger.LogError(exception, "Outbox dispatcher cycle failed; pending events will be retried"); }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    private async Task DispatchBatchAsync(CancellationToken cancellationToken)
+    private async Task<bool> DispatchBatchAsync(CancellationToken cancellationToken)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -54,7 +54,7 @@ public sealed class OutboxEventDispatcher(
         {
             await transaction.CommitAsync(cancellationToken);
             await CleanupAsync(db, now, cancellationToken);
-            return;
+            return false;
         }
 
         foreach (var item in events)
@@ -81,6 +81,7 @@ public sealed class OutboxEventDispatcher(
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         await CleanupAsync(db, DateTimeOffset.UtcNow, cancellationToken);
+        return events.Count == batchSize;
     }
 
     private async Task PublishAsync(AppOutboxEvent item, CancellationToken ct)

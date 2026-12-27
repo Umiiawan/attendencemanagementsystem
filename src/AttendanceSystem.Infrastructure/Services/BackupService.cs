@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using AttendanceSystem.Application.Settings;
 using AttendanceSystem.Infrastructure.Persistence;
+using AttendanceSystem.Infrastructure.Security;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
@@ -42,57 +43,89 @@ public sealed class BackupService(
         var directory = Path.IsPathRooted(configurationDto.BackupDirectory)
             ? configurationDto.BackupDirectory
             : Path.Combine(environment.ContentRootPath, configurationDto.BackupDirectory);
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, $"attendance-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.dump");
-
-        var start = new ProcessStartInfo("pg_dump") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        start.ArgumentList.Add("--format=custom"); start.ArgumentList.Add("--no-password");
-        start.ArgumentList.Add("--host"); start.ArgumentList.Add(builder.Host ?? "localhost");
-        start.ArgumentList.Add("--port"); start.ArgumentList.Add(builder.Port.ToString(CultureInfo.InvariantCulture));
-        start.ArgumentList.Add("--username"); start.ArgumentList.Add(builder.Username ?? "");
-        start.ArgumentList.Add("--dbname"); start.ArgumentList.Add(builder.Database ?? "");
-        start.ArgumentList.Add("--file"); start.ArgumentList.Add(path);
-        if (!string.IsNullOrEmpty(builder.Password)) start.Environment["PGPASSWORD"] = builder.Password;
-
-        using var process = new Process { StartInfo = start };
+        // Unique, private staging prevents concurrent manual/scheduled backups from sharing files.
+        var name = $"attendance-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.dump";
+        var staging = Path.Combine(directory, ".incomplete-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(staging, EncryptedBackup.DumpName);
+        var published = Path.Combine(directory, name + ".enc");
+        var prepared = false;
+        byte[]? key = null;
         try
         {
-            if (!process.Start()) return await RecordAsync(false, "Backup failed: pg_dump could not be started.", null, 0, cancellationToken);
+            BackupStoragePolicy.PrepareDirectory(directory);
+            prepared = true;
+            try { var keyPath = ProtectedKeyFile.BackupKeyPath(configuration); ProtectedKeyFile.RequireSeparateKey(keyPath, directory); key = ProtectedKeyFile.Read(keyPath); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+            { return await RecordAsync(false, "Backup refused: protected encryption key is missing, malformed or inaccessible. Recover the original key or explicitly provision a new installation key.", null, 0, cancellationToken); }
+            ProtectedKeyFile.PreparePrivateDirectory(staging);
+            var start = new ProcessStartInfo("pg_dump") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            start.ArgumentList.Add("--format=custom"); start.ArgumentList.Add("--no-password");
+            start.ArgumentList.Add("--host"); start.ArgumentList.Add(builder.Host ?? "localhost");
+            start.ArgumentList.Add("--port"); start.ArgumentList.Add(builder.Port.ToString(CultureInfo.InvariantCulture));
+            start.ArgumentList.Add("--username"); start.ArgumentList.Add(builder.Username ?? "");
+            start.ArgumentList.Add("--dbname"); start.ArgumentList.Add(builder.Database ?? "");
+            start.ArgumentList.Add("--file"); start.ArgumentList.Add(path);
+            if (!string.IsNullOrEmpty(builder.Password)) start.Environment["PGPASSWORD"] = builder.Password;
+            if (!await RunToolAsync(start, cancellationToken))
+                return await RecordAsync(false, "Backup failed: pg_dump did not complete.", null, 0, cancellationToken);
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length == 0 || !await VerifyAsync(path, cancellationToken))
+                return await RecordAsync(false, "Backup failed: dump is empty or could not be decoded.", null, 0, cancellationToken);
+            var assetsPath = await CreateAssetsArchiveAsync(path, cancellationToken);
+            if (assetsPath is null)
+                return await RecordAsync(false, "Backup failed: image archive could not be created.", null, 0, cancellationToken);
+            RestrictFile(path);
+            var encrypted = Path.Combine(staging, "encrypted.tmp");
+            await EncryptedBackup.EncryptAsync(path, assetsPath, encrypted, key, cancellationToken);
+            // Verify authenticated decoding before publication, including the terminal tag.
+            var verification = Path.Combine(staging, "verify");
+            ProtectedKeyFile.PreparePrivateDirectory(verification);
+            if (!await EncryptedBackup.DecryptAsync(encrypted, verification, key, cancellationToken))
+                throw new CryptographicException("Backup media is missing.");
+            var bytes = new FileInfo(encrypted).Length;
+            File.Move(encrypted, published);
+            // Historical plaintext and encrypted archives are retained until the owner expressly removes them.
+            return await RecordAsync(true, "Encrypted backup created and verified.", published, bytes, cancellationToken);
         }
-        catch (Win32Exception)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception or CryptographicException or InvalidDataException)
         {
-            return await RecordAsync(false, "Backup failed: PostgreSQL client tools (pg_dump) are not installed on this host.", null, 0, cancellationToken);
+            logger.LogWarning("Backup failed: {Type}", exception.GetType().Name);
+            return await RecordAsync(false, "Backup failed: storage or PostgreSQL client tool unavailable.", null, 0, cancellationToken);
         }
-
-        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-        _ = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
-        var error = await stderr;
-        if (process.ExitCode != 0)
+        finally
         {
-            logger.LogError("pg_dump failed with exit code {ExitCode}", process.ExitCode);
-            if (File.Exists(path)) File.Delete(path);
-            return await RecordAsync(false, $"Backup failed: pg_dump exited with code {process.ExitCode}.", null, 0, cancellationToken);
+            if (key is not null) CryptographicOperations.ZeroMemory(key);
+            try { if (prepared && Directory.Exists(staging)) Directory.Delete(staging, recursive: true); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         }
+    }
 
-        var info = new FileInfo(path);
-        if (!info.Exists || info.Length == 0)
+    private static async Task<bool> RunToolAsync(ProcessStartInfo start, CancellationToken cancellationToken)
+    {
+        using var process = new Process { StartInfo = start };
+        if (!process.Start()) return false;
+        var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        try
         {
-            if (info.Exists) info.Delete();
-            return await RecordAsync(false, "Backup failed: the dump was empty.", null, 0, cancellationToken);
+            await process.WaitForExitAsync(cancellationToken);
+            await Task.WhenAll(stderr, stdout);
+            return process.ExitCode == 0;
         }
-
-        if (!await VerifyAsync(path, cancellationToken))
+        catch (OperationCanceledException)
         {
-            File.Delete(path);
-            return await RecordAsync(false, "Backup failed: the dump did not pass pg_restore validation.", null, 0, cancellationToken);
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            await process.WaitForExitAsync();
+            await Task.WhenAll(stderr, stdout);
+            throw;
         }
+    }
 
-        var assetsPath = await CreateAssetsArchiveAsync(path, cancellationToken);
-        RestrictFile(path);
-        ApplyRetention(directory, configurationDto.BackupRetentionDays, path);
-        logger.LogInformation("Database backup created and verified at {Path} ({Bytes} bytes); image archive: {AssetsPath}", info.FullName, info.Length, assetsPath ?? "none");
-        return await RecordAsync(true, "Backup created and verified.", info.FullName, info.Length, cancellationToken, assetsPath);
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
     }
 
     private async Task<string?> CreateAssetsArchiveAsync(string dumpPath, CancellationToken cancellationToken)
@@ -100,38 +133,72 @@ public sealed class BackupService(
         var archivePath = dumpPath + ".assets.zip";
         try
         {
-            await using var stream = File.Create(archivePath);
-            using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
-            string dumpHash;
-            await using (var dumpStream = File.OpenRead(dumpPath))
-                dumpHash = Convert.ToHexString(await SHA256.HashDataAsync(dumpStream, cancellationToken));
-            var manifest = new
+            var assetHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            await using (var stream = File.Create(archivePath))
+            using (var archive = new ZipArchive(stream, ZipArchiveMode.Create))
             {
-                Version = 1,
-                CreatedAt = DateTimeOffset.UtcNow,
-                DumpFileName = Path.GetFileName(dumpPath),
-                DumpBytes = new FileInfo(dumpPath).Length,
-                DumpSha256 = dumpHash,
-                EmployeePhotoFolder = "employee_photos",
-                SnapshotFolder = "attendance_snapshots"
-            };
-            var manifestEntry = archive.CreateEntry("manifest.json", CompressionLevel.Fastest);
-            await using (var manifestStream = manifestEntry.Open())
-                await JsonSerializer.SerializeAsync(manifestStream, manifest, cancellationToken: cancellationToken);
-            var roots = new[]
-            {
-                ("employee_photos", ResolveRoot("EmployeePhotoStorage:Path", "employee_photos")),
-                ("attendance_snapshots", ResolveRoot("AttendanceSnapshotStorage:Path", "attendance_snapshots"))
-            };
-            foreach (var (folder, root) in roots)
-            {
-                if (!Directory.Exists(root)) continue;
-                foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                string dumpHash;
+                await using (var dumpStream = File.OpenRead(dumpPath))
+                    dumpHash = Convert.ToHexString(await SHA256.HashDataAsync(dumpStream, cancellationToken));
+                long totalMediaBytes = 0;
+                var roots = new[]
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
-                    if (relative.StartsWith("..", StringComparison.Ordinal)) continue;
-                    archive.CreateEntryFromFile(file, $"{folder}/{relative}", CompressionLevel.Fastest);
+                    ("employee_photos", ResolveRoot("EmployeePhotoStorage:Path", "employee_photos")),
+                    ("attendance_snapshots", ResolveRoot("AttendanceSnapshotStorage:Path", "attendance_snapshots"))
+                };
+                foreach (var (folder, root) in roots)
+                {
+                    var relativeDump = Path.GetRelativePath(Path.GetFullPath(root), Path.GetFullPath(dumpPath));
+                    if (!Path.IsPathRooted(relativeDump) && relativeDump != ".." &&
+                        !relativeDump.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                        throw new IOException("Backup directory overlaps media storage.");
+                    if (!Directory.Exists(root)) continue;
+                    if (File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
+                        throw new IOException("Linked media root is not supported.");
+                    foreach (var file in EnumerateMediaFiles(root))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
+                        if (relative.StartsWith("..", StringComparison.Ordinal)) continue;
+                        var entryName = $"{folder}/{relative}";
+                        await using var input = File.OpenRead(file);
+                        totalMediaBytes = checked(totalMediaBytes + input.Length);
+                        if (assetHashes.Count >= 100_000 || input.Length > 256L * 1024 * 1024 || totalMediaBytes > 8L * 1024 * 1024 * 1024)
+                            throw new IOException("Media archive exceeds supported restore bounds.");
+                        var hash = Convert.ToHexString(await SHA256.HashDataAsync(input, cancellationToken));
+                        input.Position = 0;
+                        var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
+                        await using (var output = entry.Open()) await input.CopyToAsync(output, cancellationToken);
+                        assetHashes.Add(entryName, hash);
+                    }
+                }
+                var photoKeys = await db.Employees.AsNoTracking().Where(x => x.PhotoStorageKey != null && x.PhotoStorageKey != "")
+                    .Select(x => x.PhotoStorageKey).ToListAsync(cancellationToken);
+                var snapshotKeys = await db.AttendanceSnapshots.AsNoTracking().Where(x => x.StorageKey != "")
+                    .Select(x => x.StorageKey).ToListAsync(cancellationToken);
+                if (photoKeys.Any(key => !assetHashes.ContainsKey("employee_photos/" + key)) ||
+                    snapshotKeys.Any(key => !assetHashes.ContainsKey("attendance_snapshots/" + key)))
+                    throw new IOException("Referenced media is missing from the backup.");
+                var manifest = new
+                {
+                    Version = 2,
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    DumpFileName = Path.GetFileName(dumpPath),
+                    DumpBytes = new FileInfo(dumpPath).Length,
+                    DumpSha256 = dumpHash,
+                    AssetSha256 = assetHashes
+                };
+                var manifestEntry = archive.CreateEntry("manifest.json", CompressionLevel.Fastest);
+                await using (var manifestStream = manifestEntry.Open())
+                    await JsonSerializer.SerializeAsync(manifestStream, manifest, cancellationToken: cancellationToken);
+            }
+            using (var verify = ZipFile.OpenRead(archivePath))
+            {
+                foreach (var (entryName, expected) in assetHashes)
+                {
+                    await using var entry = verify.GetEntry(entryName)!.Open();
+                    if (Convert.ToHexString(await SHA256.HashDataAsync(entry, cancellationToken)) != expected)
+                        throw new InvalidDataException("Media changed during backup.");
                 }
             }
             RestrictFile(archivePath);
@@ -139,9 +206,23 @@ public sealed class BackupService(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            logger.LogWarning(exception, "Unable to archive image assets beside {Path}", dumpPath);
+            logger.LogWarning("Unable to archive image assets: {Type}", exception.GetType().Name);
             try { if (File.Exists(archivePath)) File.Delete(archivePath); } catch (IOException) { }
             return null;
+        }
+    }
+
+    private static IEnumerable<string> EnumerateMediaFiles(string root)
+    {
+        foreach (var path in Directory.EnumerateFileSystemEntries(root))
+        {
+            var attributes = File.GetAttributes(path);
+            if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Linked media asset is not supported.");
+            if (attributes.HasFlag(FileAttributes.Directory))
+            {
+                foreach (var nested in EnumerateMediaFiles(path)) yield return nested;
+            }
+            else yield return path;
         }
     }
 
@@ -156,34 +237,16 @@ public sealed class BackupService(
     private static void RestrictFile(string path)
     {
         if (OperatingSystem.IsWindows()) return;
-        try { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
-    }
-
-    private static void ApplyRetention(string directory, int retentionDays, string newest)
-    {
-        var cutoff = DateTime.UtcNow.AddDays(-Math.Max(1, retentionDays));
-        foreach (var file in Directory.EnumerateFiles(directory, "attendance-*.dump"))
-        {
-            var info = new FileInfo(file);
-            if (info.FullName == newest || info.LastWriteTimeUtc >= cutoff) continue;
-            try { info.Delete(); } catch (IOException) { }
-        }
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     private async Task<bool> VerifyAsync(string path, CancellationToken cancellationToken)
     {
         var start = new ProcessStartInfo("pg_restore") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        start.ArgumentList.Add("--list"); start.ArgumentList.Add(path);
-        using var process = new Process { StartInfo = start };
-        try { if (!process.Start()) return false; }
-        catch (Win32Exception) { return false; }
-        var stderr = process.StandardError.ReadToEndAsync(cancellationToken);
-        var stdout = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
-        _ = await stderr;
-        var listing = await stdout;
-        return process.ExitCode == 0 && !string.IsNullOrWhiteSpace(listing);
+        // --list only reads the TOC; decode the complete archive without executing SQL.
+        start.ArgumentList.Add("--file"); start.ArgumentList.Add(OperatingSystem.IsWindows() ? "NUL" : "/dev/null");
+        start.ArgumentList.Add(path);
+        return await RunToolAsync(start, cancellationToken);
     }
 
     private async Task<BackupOutcome> RecordAsync(bool succeeded, string message, string? path, long bytes, CancellationToken cancellationToken, string? assetsPath = null)

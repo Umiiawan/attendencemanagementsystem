@@ -10,7 +10,8 @@ public sealed record DeviceConnection(
     string? TimeZone = null,
     string? CommunicationKey = null,
     string? SourceAddress = null,
-    string? VendorDeviceId = null);
+    string? VendorDeviceId = null,
+    string? PinnedAddress = null);
 
 public sealed record DeviceConnectionCheck(bool Connected, string Message, int? HttpStatusCode,
     AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode Code = AttendanceSystem.Application.DTOs.Devices.DeviceErrorCode.None);

@@ -20,10 +20,13 @@ public sealed class DeviceNetworkPolicyTests
         => new DeviceNetworkPolicy([], false).Validate(host).Allowed.Should().Be(allowed);
 
     [Fact]
-    public void Hostname_RequiresExplicitAllowlist()
+    public void Hostname_RequiresExplicitAllowlistAndPin()
     {
         new DeviceNetworkPolicy([], false).Validate("reader.local").Allowed.Should().BeFalse();
-        new DeviceNetworkPolicy(["reader.local"], false).Validate("Reader.Local").Allowed.Should().BeTrue();
+        new DeviceNetworkPolicy(["reader.local"], false).Validate("Reader.Local").Allowed.Should().BeFalse();
+        var pinned = new DeviceNetworkPolicy(["reader.local"], false, new Dictionary<string,string> { ["reader.local"] = "192.168.10.20" }).Validate("Reader.Local");
+        pinned.Allowed.Should().BeTrue();
+        pinned.PinnedAddress.Should().Be("192.168.10.20");
     }
 
     [Fact]

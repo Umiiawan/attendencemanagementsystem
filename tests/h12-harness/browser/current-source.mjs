@@ -1,0 +1,76 @@
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const base=process.env.E2E_BASE;
+const browser=await chromium.launch({headless:true});
+const pass=name=>console.log('PASS '+name);
+try {
+  const context=await browser.newContext({viewport:{width:1440,height:960},acceptDownloads:true});
+  const page=await context.newPage();
+  const errors=[];
+  page.on('pageerror',e=>errors.push(String(e)));
+  await page.goto(base+'/login');
+  await page.getByRole('textbox').first().fill('e2e-admin');
+  await page.getByLabel('Password',{exact:true}).fill(process.env.E2E_ADMIN_PASSWORD);
+  await page.getByRole('button',{name:/sign in/i}).click();
+  await page.getByRole('heading',{name:'Operations dashboard'}).waitFor();
+  const token=await page.evaluate(()=>JSON.parse(localStorage.getItem('attendance.auth')).state.token);
+  assert.ok(token);
+  const api=(route,options={})=>fetch(base+'/api/v1'+route,{...options,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',...options.headers}});
+  for(const [path,heading] of [['/devices','Devices'],['/reports','Reports'],['/license','License'],['/settings','System settings'],['/diagnostics','Diagnostics']]){
+    await page.goto(base+path);
+    await page.getByRole('heading',{name:heading,exact:true}).waitFor();
+  }
+  pass('current lazy protected routes load');
+  await page.goto(base+'/settings');
+  await page.getByText('Backups require a provisioned encryption key and PostgreSQL client tools.',{exact:false}).waitFor();
+  assert.ok(await page.getByLabel('Legacy retention (days)').isDisabled());
+  await page.goto(base+'/diagnostics');
+  await page.getByText(/encrypted · manual retention/).waitFor();
+  pass('encrypted backup policy and operator-only restore notice');
+  const makeDevice=name=>api('/devices',{method:'POST',body:JSON.stringify({name:'Synthetic '+name,brand:'hikvision',ipAddress:name,port:18099,protocol:'http',timeZone:'Asia/Karachi'})});
+  const pinned=await makeDevice('fixture-reader.test');
+  assert.ok(pinned.ok(),'configured hostname pin rejected: '+pinned.status);
+  const denied=await makeDevice('unpinned-reader.test');
+  assert.equal(denied.status,400);
+  pass('authorized pinned hostname registration; unpinned name denied');
+  await page.goto(base+'/devices');
+  await page.getByText('Synthetic fixture-reader.test',{exact:true}).waitFor();
+  pass('hostname device visible in current browser');
+  const employeeResponse=await api('/employees',{method:'POST',body:JSON.stringify({empCode:'BROWSER-001',fullName:'Browser Synthetic Worker'})});
+  assert.ok(employeeResponse.ok());
+  const employee=await employeeResponse.json();
+  const photo=new FormData();
+  photo.append('file',new Blob([await readFile(process.env.E2E_TEST_PHOTO)],{type:'image/png'}),'synthetic.png');
+  const uploaded=await fetch(base+'/api/v1/employees/'+employee.id+'/photo',{method:'POST',headers:{Authorization:'Bearer '+token},body:photo});
+  assert.ok(uploaded.ok());
+  const photoPath=(await uploaded.json()).photoUrl;
+  assert.ok(photoPath?.startsWith('/api/v1/employees/'+employee.id+'/photo/'));
+  const adminPhoto=await page.evaluate(async ({path,token})=>{const r=await fetch(path,{headers:{Authorization:'Bearer '+token}});return [r.status,(await r.arrayBuffer()).byteLength];},{path:photoPath,token});
+  assert.equal(adminPhoto[0],200);assert.ok(adminPhoto[1]>0);
+  const user=await api('/users',{method:'POST',body:JSON.stringify({username:'browser-restricted',fullName:'Restricted Synthetic User',password:process.env.E2E_ADMIN_PASSWORD,role:'user',permissions:['reports.view']})});
+  assert.ok(user.ok());
+  const login=await fetch(base+'/api/v1/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'browser-restricted',password:process.env.E2E_ADMIN_PASSWORD})});
+  assert.ok(login.ok());const session=await login.json();
+  assert.equal('license' in session,false);
+  const uc=await browser.newContext();
+  try {
+    await uc.addInitScript(({token,expiresAt,user})=>localStorage.setItem('attendance.auth',JSON.stringify({state:{token,expiresAt,user},version:0})),session);
+    const up=await uc.newPage();await up.goto(base+'/reports');
+    await up.getByRole('heading',{name:'Reports',exact:true}).waitFor();
+    const denials=await up.evaluate(async ({path,token})=>Promise.all([path,'/api/v1/license/status','/api/v1/users'].map(async url=>(await fetch(url,{headers:{Authorization:'Bearer '+token}})).status)),{path:photoPath,token:session.token});
+    assert.deepEqual(denials,[403,403,403]);
+    await up.goto(base+'/license');
+    await up.waitForURL('**/unauthorized');
+    pass('User has scoped reports, denied protected photo/licensing/users and direct route');
+  } finally {await uc.close();}
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(base+'/');
+  await page.getByRole('heading',{name:'Operations dashboard'}).waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  assert.equal(errors.length,0,'browser page errors');
+  pass('responsive AAA dashboard has no overflow or page errors');
+  assert.ok((await api('/auth/logout',{method:'POST'})).ok);
+  assert.equal((await api('/license/status')).status,401);
+  pass('revoked session cannot access protected licensing');
+} finally { await browser.close(); }

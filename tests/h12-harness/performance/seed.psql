@@ -1,0 +1,20 @@
+\set ON_ERROR_STOP on
+BEGIN;
+INSERT INTO shifts(id,name,start_time,end_time,is_active) VALUES (md5('h125-shift')::uuid,'Synthetic All Days','09:00','17:00',true);
+INSERT INTO employees(id,emp_code,full_name,status,shift_id)
+SELECT md5('h125-employee-'||i)::uuid,'PERF'||lpad(i::text,4,'0'),'Synthetic Employee '||lpad(i::text,4,'0'),'active',md5('h125-shift')::uuid
+FROM generate_series(1,:employee_count) i;
+INSERT INTO attendance_summaries(id,employee_id,date,status,first_in,last_out,total_work_minutes)
+SELECT md5(e.id::text||d::text)::uuid,e.id,date '2026-11-01'+d,CASE WHEN d%5=4 THEN 'absent' ELSE 'present' END,
+ CASE WHEN d%5<>4 THEN (date '2026-11-01'+d+time '04:00') AT TIME ZONE 'UTC' END,
+ CASE WHEN d%5<>4 THEN (date '2026-11-01'+d+time '12:00') AT TIME ZONE 'UTC' END,
+ CASE WHEN d%5=4 THEN 0 ELSE 480 END
+FROM employees e CROSS JOIN generate_series(0,29) d;
+INSERT INTO attendance_logs(id,employee_id,punch_time,verification_type,direction,is_processed)
+SELECT md5(e.id::text||d::text||p::text)::uuid,e.id,(date '2026-11-01'+d+make_time(4+8*p,0,0)) AT TIME ZONE 'UTC','card',CASE WHEN p=0 THEN 'in' ELSE 'out' END,true
+FROM employees e CROSS JOIN generate_series(0,29) d CROSS JOIN generate_series(0,1) p WHERE d%5<>4;
+COMMIT;
+ANALYZE employees; ANALYZE attendance_summaries; ANALYZE attendance_logs;
+SELECT count(*) AS employees FROM employees;
+SELECT count(*) AS summaries FROM attendance_summaries;
+SELECT count(*) AS punches FROM attendance_logs;

@@ -57,7 +57,7 @@ export function DiagnosticsPage() {
             <Row label="Realtime transport" value="SignalR over same-origin /ws/*" />
             <Row label="Last successful device sync" value={lastSync ? formatDateTime(lastSync) : 'No successful sync recorded'} />
             <Row label="Devices online" value={`${(devices.data?.items ?? []).filter((device) => device.status === 'online').length}/${devices.data?.items.length ?? 0}`} />
-            <Row label="Backup configuration" value={settings.data ? `${settings.data.backupDirectory} · cron ${settings.data.backupCron} · retain ${settings.data.backupRetentionDays}d` : 'Unavailable'} />
+            <Row label="Backup configuration" value={settings.data ? `${settings.data.backupDirectory} · cron ${settings.data.backupCron} · encrypted · manual retention` : 'Unavailable'} />
             <Row label="Last backup run" value="Unavailable — backup runs in the worker and reports to logs only" />
             <Row label="License clock guard" value={license.data?.status === 'ClockRollback' ? 'Rollback detected — read-only' : 'No rollback detected'} />
           </dl>

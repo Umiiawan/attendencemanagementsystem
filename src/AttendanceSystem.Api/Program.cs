@@ -102,6 +102,20 @@ if (Directory.Exists(spaRoot))
 {
     var files = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(spaRoot);
     app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = files });
+    // Backup files are never web assets, even if an administrator misconfigures the backup directory.
+    app.Use(async (context, next) =>
+    {
+        var path = context.Request.Path.Value ?? "";
+        if (path.EndsWith(".dump", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".dump.assets.zip", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(".dump.enc", StringComparison.OrdinalIgnoreCase) ||
+            path.Split('/').Any(x => x.StartsWith(".incomplete-", StringComparison.OrdinalIgnoreCase)))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        await next();
+    });
     app.UseStaticFiles(new StaticFileOptions { FileProvider = files });
 }
 

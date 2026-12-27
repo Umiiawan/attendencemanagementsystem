@@ -26,6 +26,27 @@ public sealed class LicenseService(AppDbContext db, IConfiguration config, IAudi
 
     public async Task<LicenseStatus> GetStatusAsync(CancellationToken cancellationToken = default)
     {
+        var seal = await LicenseIntegritySeal.ForDatabaseAsync(config, db, cancellationToken);
+        if (!seal.Enabled) return await GetStatusCoreAsync(null, cancellationToken);
+        await using var transaction = db.Database.IsRelational() && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        await LicenseIntegritySeal.LockAsync(db, cancellationToken);
+        var snapshot = await LicenseIntegritySeal.CaptureAsync(db, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var verified = seal.Verify(snapshot, _hwid, now);
+        if (!verified.Valid)
+            return Status(verified.ClockRollback ? "ClockRollback" : "IntegrityInvalid", 0, true,
+                "License integrity or local clock validation failed. Contact the software owner.");
+        try { seal.Observe(verified, now); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        { return Status("IntegrityInvalid", 0, true, "License integrity state could not be updated. Contact the software owner."); }
+        var result = await GetStatusCoreAsync(snapshot, cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    private async Task<LicenseStatus> GetStatusCoreAsync(LicenseIntegritySeal.Snapshot? snapshot, CancellationToken cancellationToken)
+    {
         var now = DateTimeOffset.UtcNow;
         var lastObserved = await db.InstallationStates.AsNoTracking().Where(x => x.Id == 1)
             .Select(x => x.LastObservedUtc).SingleOrDefaultAsync(cancellationToken);
@@ -38,15 +59,17 @@ public sealed class LicenseService(AppDbContext db, IConfiguration config, IAudi
         {
             var clockState = await db.InstallationStates.SingleOrDefaultAsync(x => x.Id == 1, cancellationToken);
             if (clockState is null) db.InstallationStates.Add(new AppInstallationState { Id = 1, LastObservedUtc = now });
-            else clockState.LastObservedUtc = now;
+            else if (clockState.LastObservedUtc is null || clockState.LastObservedUtc < now) clockState.LastObservedUtc = now;
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        var license = await db.Licenses.AsNoTracking().Where(x => x.Status == "active")
-            .OrderByDescending(x => x.ActivatedAt).FirstOrDefaultAsync(cancellationToken);
+        var license = snapshot is null ? await db.Licenses.AsNoTracking().Where(x => x.Status == "active")
+            .OrderByDescending(x => x.ActivatedAt).FirstOrDefaultAsync(cancellationToken)
+            : snapshot.Licenses.Where(x => x.Status == "active").OrderByDescending(x => x.ActivatedAt).FirstOrDefault();
         if (license is not null && !string.Equals(license.Hwid, _hwid, StringComparison.OrdinalIgnoreCase))
             license = null;
-        var subscription = await db.Subscriptions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, cancellationToken);
+        var subscription = snapshot is null ? await db.Subscriptions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, cancellationToken)
+            : snapshot.Subscriptions.SingleOrDefault(x => x.Id == 1);
 
         if (license is null && subscription is null)
             return Status("NoLicense", 0, true, "No active license or owner subscription is installed for this machine.");
@@ -147,6 +170,10 @@ public sealed class LicenseService(AppDbContext db, IConfiguration config, IAudi
             throw new InvalidDataException("License was issued for a different hardware ID.");
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var seal = await LicenseIntegritySeal.ForDatabaseAsync(config, db, ct);
+        await LicenseIntegritySeal.LockAsync(db, ct);
+        var verified = seal.Enabled ? seal.Verify(await LicenseIntegritySeal.CaptureAsync(db, ct), _hwid, DateTimeOffset.UtcNow) : new LicenseIntegritySeal.Verification(true, false, null);
+        if (!verified.Valid) throw new LicenseConfigurationException("License integrity validation failed; contact the software owner.");
         if (await db.Licenses.AnyAsync(x => x.Id == payload.LicenseId, ct))
             throw new InvalidDataException("This license ID has already been imported.");
         foreach (var old in await db.Licenses.Where(x => x.Status == "active").ToListAsync(ct)) old.Status = "superseded";
@@ -165,6 +192,7 @@ public sealed class LicenseService(AppDbContext db, IConfiguration config, IAudi
         await db.SaveChangesAsync(ct);
         await audit.LogAsync("license.import", "License", license.Id,
             new { license.IssuedAt, license.ValidityStart, license.ExpiresAt, license.Hwid, license.CustomerName, license.ProductName }, ct);
+        if (seal.Enabled) seal.CommitAuthorizedMutation(verified, await LicenseIntegritySeal.CaptureAsync(db, ct), _hwid, DateTimeOffset.UtcNow);
         await tx.CommitAsync(ct);
         var status = license.ExpiresAt <= DateTimeOffset.UtcNow ? "Grace" : "Active";
         return new(true, status, license.ExpiresAt, _hwid);

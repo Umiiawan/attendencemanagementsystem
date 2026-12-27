@@ -119,6 +119,21 @@ public sealed class ZktecoTcpTests
     }
 
     [Fact]
+    public async Task H127PinnedHostnameUsesLiteralTcpEndpoint()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var server = ServeInfoAsync(listener, requireAuth: false);
+        var result = await new ZKTecoDriver(NullLogger<ZKTecoDriver>.Instance)
+            .GetInfoAsync(Connection(port) with { IpAddress = "nonexistent-reader.invalid", PinnedAddress = "127.0.0.1" }, timeout.Token);
+        result.Succeeded.Should().BeTrue(result.Message);
+        result.Info!.SerialNumber.Should().Be("SN-TEST-1");
+        await server.WaitAsync(timeout.Token);
+    }
+
+    [Fact]
     public async Task GetInfo_WithCommunicationKey_PerformsAuthHandshake()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);

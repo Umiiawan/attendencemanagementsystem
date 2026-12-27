@@ -105,7 +105,8 @@ public sealed class H124AReportTests
         var pdf = Assert.IsType<FileContentResult>(await controller.Export("daily", From, To, format: "pdf"));
         var raw = Encoding.Latin1.GetString(pdf.FileContents);
         Assert.True(Regex.Matches(raw, @"/Type\s*/Page\b").Count > 1);
-        Assert.Contains("/Subtype /Image", raw);
+        // The opaque AAA logo is one immutable PDF resource, shared across all pages.
+        Assert.Single(Regex.Matches(raw, @"/Subtype\s*/Image\b").Cast<Match>());
         var xlsx = Assert.IsType<FileContentResult>(await controller.Export("daily", From, To));
         using var zip = new ZipArchive(new MemoryStream(xlsx.FileContents));
         using var stream = zip.GetEntry("xl/worksheets/sheet1.xml")!.Open();

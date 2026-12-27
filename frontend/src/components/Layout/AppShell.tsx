@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
 import { RestrictedModeBanner } from '../../features/license/components/RestrictedModeBanner';
 import { SubscriptionBanner } from '../../features/license/components/SubscriptionBanner';
 import { LicenseGate } from '../LicenseGate';
+import { Spinner } from '../ui/primitives';
 
 const collapseKey = 'attendance.sidebar.collapsed';
 
@@ -33,7 +34,7 @@ export function AppShell() {
           <div className="mx-auto max-w-[1600px] space-y-5">
             <SubscriptionBanner />
             <RestrictedModeBanner />
-            <LicenseGate><Outlet /></LicenseGate>
+            <LicenseGate><Suspense fallback={<div role="status" className="flex min-h-48 items-center justify-center"><Spinner label="Loading page" /></div>}><Outlet /></Suspense></LicenseGate>
           </div>
         </main>
       </div>

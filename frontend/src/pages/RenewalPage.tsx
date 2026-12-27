@@ -28,11 +28,13 @@ export function RenewalPage() {
 
   const status = license.data;
   const info = onboarding.data;
+  const integrityInvalid = status?.status === 'IntegrityInvalid';
   const expired = status?.isExpired || status?.status === 'Expired' || status?.status === 'ClockRollback';
   const noLicense = status?.status === 'NoLicense';
   const active = status?.status === 'Active';
   const grace = status?.status === 'Grace';
-  const heading = status?.status === 'ClockRollback' ? 'System clock problem'
+  const heading = integrityInvalid ? 'License integrity problem'
+    : status?.status === 'ClockRollback' ? 'System clock problem'
     : expired ? 'Subscription Expired'
       : grace ? 'Subscription grace period'
         : noLicense ? 'Activation Required'
@@ -58,6 +60,7 @@ export function RenewalPage() {
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError('');
+    if (integrityInvalid) { setError('Contact the software owner to recover the verified licensing state.'); return; }
     if (!credential.trim()) { setError('Enter the owner activation credential.'); return; }
     setBusy(true);
     try {
@@ -98,10 +101,10 @@ export function RenewalPage() {
       </header>
 
       <Card className="mt-6 overflow-hidden">
-        <div className={`border-b p-6 ${expired ? 'border-rose-200 bg-rose-50' : grace ? 'border-amber-200 bg-amber-50' : 'border-line bg-white'}`}>
+        <div className={`border-b p-6 ${(expired || integrityInvalid) ? 'border-rose-200 bg-rose-50' : grace ? 'border-amber-200 bg-amber-50' : 'border-line bg-white'}`}>
           <div className="flex items-start gap-3">
-            <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${expired ? 'bg-rose-100 text-rose-700' : grace ? 'bg-amber-100 text-amber-700' : 'brand-soft'}`}>
-              {expired ? <ShieldAlert size={20} /> : <CalendarClock size={20} />}
+            <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${(expired || integrityInvalid) ? 'bg-rose-100 text-rose-700' : grace ? 'bg-amber-100 text-amber-700' : 'brand-soft'}`}>
+              {(expired || integrityInvalid) ? <ShieldAlert size={20} /> : <CalendarClock size={20} />}
             </span>
             <div>
               <h1 className="text-2xl font-semibold text-ink">{heading}</h1>
@@ -125,7 +128,7 @@ export function RenewalPage() {
               </div>
               <div className="rounded-xl bg-mist p-3">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Grace period</p>
-                <p className="mt-1 text-sm font-semibold text-ink">{grace && graceEndsAt ? `Until ${graceEndsAt.toLocaleDateString()}` : expired ? 'Ended' : noLicense ? 'Not started' : `${status?.graceDays ?? 7} day(s)`}</p>
+                <p className="mt-1 text-sm font-semibold text-ink">{integrityInvalid ? 'Unavailable until recovery' : grace && graceEndsAt ? `Until ${graceEndsAt.toLocaleDateString()}` : expired ? 'Ended' : noLicense ? 'Not started' : `${status?.graceDays ?? 7} day(s)`}</p>
               </div>
             </div>
 
@@ -134,7 +137,7 @@ export function RenewalPage() {
               <p className="mt-1 text-emerald-800">Existing employee accounts, passwords, attendance records, reports, device configurations and company settings are preserved. Expiry never deletes data and never changes a physical door state automatically.</p>
             </div>
 
-            <form className="space-y-3" onSubmit={submit} autoComplete="off">
+            {integrityInvalid ? <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">Contact the software owner to recover the verified licensing state. Renewal cannot repair invalid or missing integrity material.</p> : <form className="space-y-3" onSubmit={submit} autoComplete="off">
               <Input label="Owner activation credential" type="password" autoComplete="off" spellCheck={false}
                 value={credential} onChange={(event) => setCredential(event.target.value)} maxLength={72}
                 hint="Entered personally by the software owner. Masked input; the plaintext is never stored or logged." />
@@ -142,7 +145,7 @@ export function RenewalPage() {
                 <LockKeyhole size={16} />{active ? 'Extend subscription' : 'Renew Subscription'}
               </Button>
               {active && <p className="text-xs text-slate-500">Early renewal extends six calendar months from the current expiry date.</p>}
-            </form>
+            </form>}
 
             {success && <p role="status" className="flex items-start gap-2 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800"><CheckCircle2 size={16} className="mt-0.5 shrink-0" />{success}</p>}
             {error && <p role="alert" className="flex items-start gap-2 rounded-xl bg-rose-50 p-3 text-sm text-rose-700"><ShieldAlert size={16} className="mt-0.5 shrink-0" />{error}</p>}
@@ -164,13 +167,13 @@ export function RenewalPage() {
               <p className="mt-2">{info?.vendor.renewalInstructions ?? 'Contact your software provider for the owner activation credential.'}</p>
             </div>
             <div className="rounded-xl border border-line p-4 text-xs text-slate-600">
-              <p className="font-semibold text-slate-700">What renewal does</p>
-              <ul className="mt-2 list-disc space-y-1 pl-4">
+              <p className="font-semibold text-slate-700">{integrityInvalid ? 'Owner recovery required' : 'What renewal does'}</p>
+              {integrityInvalid ? <p className="mt-2">Preserve the database and integrity key and seal; use the reviewed owner recovery procedure.</p> : <ul className="mt-2 list-disc space-y-1 pl-4">
                 <li>Extends the subscription by six calendar months.</li>
                 <li>Expired subscriptions extend from the renewal date.</li>
                 <li>Early renewals extend from the existing expiry date.</li>
                 <li>Your session stays signed in; the dashboard opens automatically.</li>
-              </ul>
+              </ul>}
             </div>
           </aside>
         </div>

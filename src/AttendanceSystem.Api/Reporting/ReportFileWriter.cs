@@ -84,6 +84,8 @@ internal static class ReportFileWriter
         using var logoStream = typeof(ReportFileWriter).Assembly.GetManifestResourceStream("AttendanceSystem.Api.Reporting.AaaLogo.png")
             ?? throw new InvalidOperationException("Embedded AAA logo unavailable.");
         using var logo = SKBitmap.Decode(logoStream) ?? throw new InvalidOperationException("AAA logo is invalid.");
+        // A stable immutable image lets the PDF backend reuse the same resource on every page.
+        using var logoImage = SKImage.FromBitmap(logo) ?? throw new InvalidOperationException("AAA logo image is invalid.");
         var headers = report.Columns;
         var weights = headers.Select(h => h switch
         {
@@ -174,7 +176,7 @@ internal static class ReportFileWriter
             canvas.Clear(SKColors.White);
             Rect(margin, margin, width - 2 * margin, 4, Red);
             var scale = Math.Min(76f / logo.Width, 50f / logo.Height);
-            canvas.DrawBitmap(logo, SKRect.Create(margin, margin + 12, logo.Width * scale, logo.Height * scale));
+            canvas.DrawImage(logoImage, SKRect.Create(margin, margin + 12, logo.Width * scale, logo.Height * scale));
             Text(Title(report), margin + 90, margin + 28, 22, Ink, true);
             var organization = Wrap(report.Organization, width - 2 * margin - 90, false);
             for (var i = 0; i < organization.Count; i++)

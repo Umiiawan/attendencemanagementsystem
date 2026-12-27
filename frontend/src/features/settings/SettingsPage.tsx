@@ -80,11 +80,11 @@ export function SettingsPage() {
           <Input label="License warning (days)" type="number" min={0} max={365} value={form.licenseWarningDays} onChange={(event) => setForm({ ...form, licenseWarningDays: Number(event.target.value) })} />
           <Input label="Backup cron" value={form.backupCron} onChange={(event) => setForm({ ...form, backupCron: event.target.value })} />
           <Input label="Backup directory" value={form.backupDirectory} onChange={(event) => setForm({ ...form, backupDirectory: event.target.value })} hint="Relative to the worker or an absolute path." />
-          <Input label="Backup retention (days)" type="number" min={1} max={3650} value={form.backupRetentionDays} onChange={(event) => setForm({ ...form, backupRetentionDays: Number(event.target.value) })} />
+          <Input label="Legacy retention (days)" type="number" value={form.backupRetentionDays} disabled hint="Automatic deletion is disabled; retain or remove archives manually." />
           <Input label="Device sync interval (sec)" type="number" min={1} max={3600} value={form.deviceSyncIntervalSeconds} onChange={(event) => setForm({ ...form, deviceSyncIntervalSeconds: Number(event.target.value) })} />
           <Input label="Initial punch lookback (hours)" type="number" min={1} max={720} value={form.initialPunchLookbackHours} onChange={(event) => setForm({ ...form, initialPunchLookbackHours: Number(event.target.value) })} />
         </div>
-        <p className="px-4 pb-4 text-xs text-slate-500">Backups run in the Windows Worker with PostgreSQL client tools. Executing a restore is not exposed through this API; follow the backup and recovery runbook on the server.</p>
+        <p className="px-4 pb-4 text-xs text-slate-500">Backups require a provisioned encryption key and PostgreSQL client tools. Executing a restore is not exposed through this API; follow the backup and recovery runbook on the server.</p>
       </Card>
       <Card>
         <SectionTitle title="Image privacy" />

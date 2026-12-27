@@ -1,0 +1,10 @@
+\set ON_ERROR_STOP on
+-- Representative SQL shapes, not byte-identical EF statements. No DDL or mutations.
+BEGIN READ ONLY;
+EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT id,emp_code,full_name FROM employees ORDER BY full_name,emp_code,id LIMIT 25 OFFSET 25;
+EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT count(*) FROM employees WHERE full_name ILIKE '%PERF0001%' OR emp_code ILIKE '%PERF0001%';
+EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT s.date,count(*),count(*) FILTER (WHERE s.status IN ('present','late','half_day')) FROM attendance_summaries s WHERE date BETWEEN '2026-11-01' AND '2026-11-30' GROUP BY s.date;
+EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT s.id,e.full_name,s.status FROM attendance_summaries s JOIN employees e ON e.id=s.employee_id WHERE s.date='2026-11-30' ORDER BY e.full_name,e.emp_code LIMIT 25;
+EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT e.id,e.emp_code,e.full_name,count(*),count(*) FILTER (WHERE s.status IN ('present','late','half_day')),sum(s.total_work_minutes) FROM attendance_summaries s JOIN employees e ON e.id=s.employee_id WHERE s.date BETWEEN '2026-11-01' AND '2026-11-30' GROUP BY e.id,e.emp_code,e.full_name ORDER BY e.full_name,e.emp_code;
+EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT id FROM attendance_logs WHERE employee_id=md5('h125-employee-1')::uuid AND punch_time BETWEEN '2026-11-01' AND '2026-11-30' ORDER BY punch_time DESC LIMIT 100;
+COMMIT;

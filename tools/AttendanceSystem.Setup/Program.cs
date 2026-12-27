@@ -1,8 +1,11 @@
+using AttendanceSystem.Application.Services;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using AttendanceSystem.Application.Settings;
+using AttendanceSystem.Application.Licensing;
+using AttendanceSystem.Infrastructure.Licensing;
 using AttendanceSystem.Infrastructure;
 using AttendanceSystem.Infrastructure.Persistence;
 using AttendanceSystem.Infrastructure.Security;
@@ -12,7 +15,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-var builder = Host.CreateApplicationBuilder(args);
+var builder = Host.CreateApplicationBuilder();
 var command = args.FirstOrDefault()?.ToLowerInvariant();
 
 // The owner credential is provisioned before/without a database. It is interactive only and writes a hash.
@@ -26,11 +29,42 @@ if (command == "owner-credential")
 if (command == "owner-credential") return OwnerCredentialCommand(builder.Configuration, args);
 #endif
 
+// Explicit key provisioning/check never requires a database or prints key bytes.
+if (command == "backup-key")
+{
+    try
+    {
+        var keyPath = ProtectedKeyFile.BackupKeyPath(builder.Configuration);
+        if (args.Length == 3 && args[1] == "create" && args[2] == "--confirm-new-key")
+        {
+            ProtectedKeyFile.Provision(keyPath);
+            Console.WriteLine("New backup key provisioned. Secure an external copy before creating backups; never replace an existing recovery key.");
+            return 0;
+        }
+        if (args.Length == 2 && args[1] == "check")
+        {
+            CryptographicOperations.ZeroMemory(ProtectedKeyFile.Read(keyPath));
+            Console.WriteLine("Backup key file is readable and structurally valid (archive authenticity requires decryption).");
+            return 0;
+        }
+        Console.Error.WriteLine("backup-key create --confirm-new-key | check");
+        return 2;
+    }
+    catch (Exception ex) { Console.Error.WriteLine($"Backup key operation refused: {ex.GetType().Name}."); return 1; }
+}
+
 var connectionString = builder.Configuration.GetConnectionString("Default");
 if (string.IsNullOrWhiteSpace(connectionString))
 {
     Console.Error.WriteLine("Configure ConnectionStrings__Default before running setup commands.");
     return 2;
+}
+// Restore is a maintenance command: no application DbContext, credential service or host is initialized
+// until its own input validation has completed.
+if (command == "restore")
+{
+    try { return await RestoreAsync(connectionString, args, builder.Configuration, builder.Environment.ContentRootPath); }
+    catch (Exception exception) { Console.Error.WriteLine($"Restore failed: {exception.GetType().Name}."); return 1; }
 }
 builder.Services.AddInfrastructure(builder.Configuration);
 using var host = builder.Build();
@@ -40,6 +74,32 @@ try
 {
     switch (command)
     {
+#if !CUSTOMER_BUILD
+        case "license-integrity":
+            if (args.Length != 3 || args[1] != "enroll" || args[2] != "--confirm-reviewed-claims")
+            {
+                Console.Error.WriteLine("Owner-only: license-integrity enroll --confirm-reviewed-claims");
+                return 2;
+            }
+            if (!OwnerCredentialFile.VerifyFile(OwnerCredentialFile.ResolvePath(builder.Configuration), ReadSecret("Owner credential: ")))
+            { Console.Error.WriteLine("Owner credential verification failed."); return 1; }
+            var seal = new LicenseIntegritySeal(builder.Configuration);
+            await using (var transaction = await db.Database.BeginTransactionAsync())
+            {
+                await LicenseIntegritySeal.LockAsync(db, default);
+                if (await db.Settings.AnyAsync(x => x.Key == LicenseIntegritySeal.RequiredMarker))
+                    throw new InvalidOperationException("Previously enrolled database must not be re-enrolled. Recover existing integrity material.");
+                var hardware = await scope.ServiceProvider.GetRequiredService<ILicenseManagementService>().GetHardwareIdAsync(default);
+                var snapshot = await LicenseIntegritySeal.CaptureAsync(db, default);
+                var observed = await db.InstallationStates.AsNoTracking().Where(x => x.Id == 1).Select(x => x.LastObservedUtc).SingleOrDefaultAsync();
+                seal.Enroll(snapshot, hardware, DateTimeOffset.UtcNow, observed);
+                db.Settings.Add(new AppSetting { Key = LicenseIntegritySeal.RequiredMarker, Value = "true", UpdatedAt = DateTimeOffset.UtcNow });
+                await db.SaveChangesAsync();
+                await transaction.CommitAsync();
+            }
+            Console.WriteLine("Reviewed licensing claims enrolled. Secure the integrity key and latest seal separately from database backups.");
+            return 0;
+#endif
         case "database-status":
             await ShowDatabaseStatusAsync(db);
             return 0;
@@ -54,8 +114,6 @@ try
             return 0;
         case "backup":
             return await BackupAsync(scope.ServiceProvider.GetRequiredService<AttendanceSystem.Infrastructure.Services.BackupService>());
-        case "restore":
-            return await RestoreAsync(connectionString, args, builder.Configuration, builder.Environment.ContentRootPath);
         case "configure-defaults":
             await ConfigureDefaultsAsync(db, scope.ServiceProvider.GetRequiredService<ISystemSettingsService>());
             return 0;
@@ -237,12 +295,89 @@ static async Task<int> RestoreAsync(string connectionString, string[] args, ICon
         Console.Error.WriteLine("Restore refused: pass --confirm to acknowledge that existing data will be replaced.");
         return 2;
     }
-    var file = args[fileIndex + 1];
-    if (!File.Exists(file)) { Console.Error.WriteLine($"Restore file not found: {file}"); return 2; }
+    var source = Path.GetFullPath(args[fileIndex + 1]);
+    if (!File.Exists(source)) { Console.Error.WriteLine("Restore file not found."); return 2; }
+
+    var encrypted = EncryptedBackup.HasMagic(source);
+    if (!encrypted && (source.EndsWith(EncryptedBackup.Extension, StringComparison.OrdinalIgnoreCase) ||
+        !args.Contains("--allow-legacy-plaintext", StringComparer.OrdinalIgnoreCase)))
+    {
+        Console.Error.WriteLine("Restore refused: unsupported/corrupted encrypted archive or legacy plaintext not explicitly authorized.");
+        return 2;
+    }
+    var keyPath = ProtectedKeyFile.BackupKeyPath(configuration);
+    ProtectedKeyFile.RequireSeparateKey(keyPath, Path.GetDirectoryName(source)!);
+    var key = ProtectedKeyFile.Read(keyPath);
+    var staging = Path.Combine(Path.GetTempPath(), ".incomplete-restore-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        ProtectedKeyFile.PreparePrivateDirectory(staging);
+        string file;
+        if (encrypted)
+        {
+            await EncryptedBackup.DecryptAsync(source, staging, key);
+            file = Path.Combine(staging, EncryptedBackup.DumpName);
+        }
+        else
+        {
+            // Snapshot the operator-authorized legacy files in private staging before validation.
+            file = Path.Combine(staging, Path.GetFileName(source));
+            await CopyPrivate(source, file);
+            if (File.Exists(source + ".assets.zip")) await CopyPrivate(source + ".assets.zip", file + ".assets.zip");
+        }
+        return await RestoreValidatedAsync(connectionString, args, configuration, contentRoot, file, source, staging, key);
+    }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(key);
+        if (Directory.Exists(staging)) Directory.Delete(staging, true);
+    }
+}
+
+static async Task CopyPrivate(string source, string destination)
+{
+    await using var input = File.OpenRead(source);
+    await using var output = ProtectedKeyFile.CreatePrivate(destination);
+    await input.CopyToAsync(output);
+}
+
+static async Task<int> RestoreValidatedAsync(string connectionString, string[] args, IConfiguration configuration, string contentRoot, string file, string source, string staging, byte[] key)
+{
+    // Validate the paired archive BEFORE any target mutation. Legacy DB-only dumps require explicit acknowledgement.
+    if (!File.Exists(file + ".assets.zip") && !args.Contains("--database-only", StringComparer.OrdinalIgnoreCase))
+    {
+        Console.Error.WriteLine("Restore refused: matching image archive required (use --database-only only for an intentional legacy database-only restore).");
+        return 2;
+    }
+    if (await RestoreAssets(file, configuration, contentRoot, validateOnly: true) != 0) return 1;
+    var verify = new ProcessStartInfo("pg_restore") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
+    verify.ArgumentList.Add("--file"); verify.ArgumentList.Add(OperatingSystem.IsWindows() ? "NUL" : "/dev/null");
+    verify.ArgumentList.Add(file);
+    using (var check = Process.Start(verify))
+    {
+        if (check is null) return 1;
+        var output = check.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        var errors = check.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        await check.WaitForExitAsync();
+        await Task.WhenAll(output, errors);
+        if (check.ExitCode != 0) { Console.Error.WriteLine("Restore refused: invalid database archive."); return 1; }
+    }
 
     var safety = args.FirstOrDefault(x => x.StartsWith("--safety=", StringComparison.OrdinalIgnoreCase))?["--safety=".Length..];
-    if (!string.IsNullOrWhiteSpace(safety))
+    var safetyIndex = Array.IndexOf(args, "--safety");
+    if (safety is null && safetyIndex >= 0 && safetyIndex + 1 < args.Length) safety = args[safetyIndex + 1];
+    if (string.IsNullOrWhiteSpace(safety) || !safety.EndsWith(EncryptedBackup.Extension, StringComparison.OrdinalIgnoreCase) || File.Exists(safety) || Path.GetFullPath(safety) == source)
     {
+        Console.Error.WriteLine("Restore refused: provide a new --safety <path.dump.enc> for the encrypted target database backup.");
+        return 2;
+    }
+    {
+        var safetyDir = Path.Combine(staging, "safety");
+        ProtectedKeyFile.PreparePrivateDirectory(safetyDir);
+        var safetyDump = Path.Combine(safetyDir, EncryptedBackup.DumpName);
+        var safetyParent = Path.GetDirectoryName(Path.GetFullPath(safety))!;
+        ProtectedKeyFile.CheckPrivate(safetyParent, true);
+        ProtectedKeyFile.RequireSeparateKey(ProtectedKeyFile.BackupKeyPath(configuration), safetyParent);
         var backup = new ProcessStartInfo("pg_dump") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
         var builder = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
         backup.ArgumentList.Add("--format=custom"); backup.ArgumentList.Add("--no-password");
@@ -250,18 +385,48 @@ static async Task<int> RestoreAsync(string connectionString, string[] args, ICon
         backup.ArgumentList.Add("--port"); backup.ArgumentList.Add(builder.Port.ToString());
         backup.ArgumentList.Add("--username"); backup.ArgumentList.Add(builder.Username ?? "");
         backup.ArgumentList.Add("--dbname"); backup.ArgumentList.Add(builder.Database ?? "");
-        backup.ArgumentList.Add("--file"); backup.ArgumentList.Add(safety);
+        backup.ArgumentList.Add("--file"); backup.ArgumentList.Add(safetyDump);
         if (!string.IsNullOrEmpty(builder.Password)) backup.Environment["PGPASSWORD"] = builder.Password;
+        // Reserve the safety path exclusively with private permissions before pg_dump opens it.
+        var safetyOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows()) safetyOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using (var reserved = new FileStream(safetyDump, safetyOptions)) { }
         using var dump = Process.Start(backup);
         if (dump is null) { Console.Error.WriteLine("Safety backup could not start."); return 1; }
+        var safetyOut = dump.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        var safetyErr = dump.StandardError.BaseStream.CopyToAsync(Stream.Null);
         await dump.WaitForExitAsync();
+        await Task.WhenAll(safetyOut, safetyErr);
+        if (!OperatingSystem.IsWindows() && File.Exists(safetyDump))
+            File.SetUnixFileMode(safetyDump, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         if (dump.ExitCode != 0) { Console.Error.WriteLine("Safety backup failed; restore aborted."); return 1; }
-        Console.WriteLine($"Safety backup written to {safety}");
+        var safetyCheck = new ProcessStartInfo("pg_restore") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        safetyCheck.ArgumentList.Add("--file"); safetyCheck.ArgumentList.Add(OperatingSystem.IsWindows() ? "NUL" : "/dev/null");
+        safetyCheck.ArgumentList.Add(safetyDump);
+        using var safetyReader = Process.Start(safetyCheck);
+        if (safetyReader is null) return 1;
+        var safetyReadOut = safetyReader.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+        var safetyReadErr = safetyReader.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        await safetyReader.WaitForExitAsync();
+        await Task.WhenAll(safetyReadOut, safetyReadErr);
+        if (safetyReader.ExitCode != 0) { Console.Error.WriteLine("Safety backup verification failed; restore aborted."); return 1; }
+        var pendingSafety = Path.Combine(safetyParent, ".incomplete-" + Guid.NewGuid().ToString("N") + EncryptedBackup.Extension);
+        try
+        {
+            await EncryptedBackup.EncryptAsync(safetyDump, null, pendingSafety, key);
+            var checkDir = Path.Combine(safetyDir, "verify");
+            ProtectedKeyFile.PreparePrivateDirectory(checkDir);
+            await EncryptedBackup.DecryptAsync(pendingSafety, checkDir, key);
+            File.Move(pendingSafety, safety);
+        }
+        finally { if (File.Exists(pendingSafety)) File.Delete(pendingSafety); }
+        Console.WriteLine("Encrypted safety backup written and authenticated.");
     }
 
     // pg_restore does not understand Npgsql connection strings, so pass libpq arguments explicitly.
     var target = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
     var restore = new ProcessStartInfo("pg_restore") { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true };
+    restore.ArgumentList.Add("--single-transaction"); restore.ArgumentList.Add("--exit-on-error");
     restore.ArgumentList.Add("--clean"); restore.ArgumentList.Add("--if-exists"); restore.ArgumentList.Add("--no-owner");
     restore.ArgumentList.Add("--host"); restore.ArgumentList.Add(target.Host ?? "localhost");
     restore.ArgumentList.Add("--port"); restore.ArgumentList.Add(target.Port.ToString());
@@ -271,16 +436,17 @@ static async Task<int> RestoreAsync(string connectionString, string[] args, ICon
     restore.ArgumentList.Add(file);
     using var process = Process.Start(restore);
     if (process is null) { Console.Error.WriteLine("pg_restore could not start."); return 1; }
-    var stderr = process.StandardError.ReadToEndAsync();
+    var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+    var stdout = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
     await process.WaitForExitAsync();
-    var error = await stderr;
-    if (process.ExitCode != 0) { Console.Error.WriteLine($"Restore failed with exit code {process.ExitCode}: {error}"); return 1; }
+    await Task.WhenAll(stderr, stdout);
+    if (process.ExitCode != 0) { Console.Error.WriteLine($"Restore failed with exit code {process.ExitCode}."); return 1; }
     if (await RestoreAssets(file, configuration, contentRoot) != 0) return 1;
     Console.WriteLine("Restore completed. Start the API and verify /health and a login before resuming operations.");
     return 0;
 }
 
-static async Task<int> RestoreAssets(string dumpPath, IConfiguration configuration, string contentRoot)
+static async Task<int> RestoreAssets(string dumpPath, IConfiguration configuration, string contentRoot, bool validateOnly = false)
 {
     var archivePath = dumpPath + ".assets.zip";
     if (!File.Exists(archivePath))
@@ -309,11 +475,12 @@ static async Task<int> RestoreAssets(string dumpPath, IConfiguration configurati
             Console.Error.WriteLine("Image asset restore refused: archive is missing a unique manifest.json; image assets and their database dump cannot be proven to match.");
             return 1;
         }
+        Dictionary<string, string>? assetHashes = null;
         using (var manifestStream = manifestEntries[0].Open())
         using (var manifest = JsonDocument.Parse(manifestStream))
         {
             var root = manifest.RootElement;
-            if (!root.TryGetProperty("Version", out var version) || version.GetInt32() != 1 ||
+            if (!root.TryGetProperty("Version", out var version) || version.GetInt32() is not (1 or 2) ||
                 !root.TryGetProperty("DumpFileName", out var dumpFileName) ||
                 dumpFileName.GetString() != Path.GetFileName(dumpPath) ||
                 !root.TryGetProperty("DumpBytes", out var dumpBytes) ||
@@ -322,6 +489,11 @@ static async Task<int> RestoreAssets(string dumpPath, IConfiguration configurati
             {
                 Console.Error.WriteLine("Image asset restore refused: archive manifest does not match this database dump.");
                 return 1;
+            }
+            if (version.GetInt32() == 2)
+            {
+                if (!root.TryGetProperty("AssetSha256", out var hashes)) return 1;
+                assetHashes = hashes.Deserialize<Dictionary<string, string>>() ?? throw new InvalidDataException("Invalid media hash manifest.");
             }
             string actualHash;
             await using (var dumpStream = File.OpenRead(dumpPath))
@@ -347,22 +519,54 @@ static async Task<int> RestoreAssets(string dumpPath, IConfiguration configurati
             var segments = entry.FullName.Split('/');
             if (segments.Length < 2 || !roots.TryGetValue(segments[0], out var root)) { Console.Error.WriteLine("Image asset restore refused: archive contains an unexpected folder."); return 1; }
             var relative = string.Join('/', segments.Skip(1));
-            if (relative.Split('/').Any(segment => segment is ".." or "." or "")) { Console.Error.WriteLine("Image asset restore refused: archive contains an unsafe path."); return 1; }
+            if (relative.Contains('\\') || relative.Contains(':') || relative.Split('/').Any(segment => segment is ".." or "." or "" || segment.EndsWith('.') || segment.EndsWith(' '))) { Console.Error.WriteLine("Image asset restore refused: archive contains an unsafe path."); return 1; }
             var destination = Path.GetFullPath(Path.Combine(root, relative));
             var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
             if (!destination.StartsWith(prefix, StringComparison.Ordinal)) { Console.Error.WriteLine("Image asset restore refused: archive path escapes its target directory."); return 1; }
+            for (var current = destination; current is not null; current = Path.GetDirectoryName(current))
+            {
+                try
+                {
+                    if (File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+                    { Console.Error.WriteLine("Image asset restore refused: linked destination."); return 1; }
+                }
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+            }
             candidates.Add((entry, destination));
         }
+        if (candidates.Select(x => x.Destination).Distinct(StringComparer.OrdinalIgnoreCase).Count() != candidates.Count)
+        { Console.Error.WriteLine("Image asset restore refused: duplicate destinations."); return 1; }
+        if (assetHashes is not null && (assetHashes.Count != candidates.Count ||
+            candidates.Any(x => !assetHashes.ContainsKey(x.Entry.FullName)))) return 1;
+        // Verify every payload before target mutation (v1 has no per-file cryptographic hash).
+        foreach (var (entry, _) in candidates)
+        {
+            await using var input = entry.Open();
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(input));
+            if (assetHashes is not null && !string.Equals(hash, assetHashes[entry.FullName], StringComparison.OrdinalIgnoreCase))
+            { Console.Error.WriteLine("Image asset restore refused: payload hash mismatch."); return 1; }
+        }
+        if (validateOnly) return 0;
         var restored = 0;
         foreach (var (entry, destination) in candidates)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            entry.ExtractToFile(destination, overwrite: true);
-            if (!OperatingSystem.IsWindows())
+            // Never truncate an existing image if extraction is interrupted or disk space runs out.
+            var temporary = destination + ".restore-" + Guid.NewGuid().ToString("N");
+            try
             {
-                try { File.SetUnixFileMode(destination, UnixFileMode.UserRead | UnixFileMode.UserWrite); } catch (IOException) { }
+                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                await using (var output = new FileStream(temporary, options))
+                await using (var input = entry.Open()) await input.CopyToAsync(output);
+                File.Move(temporary, destination, overwrite: true);
+                restored++;
             }
-            restored++;
+            finally
+            {
+                try { File.Delete(temporary); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            }
         }
         Console.WriteLine($"Image assets restored: {restored} file(s).");
         return 0;

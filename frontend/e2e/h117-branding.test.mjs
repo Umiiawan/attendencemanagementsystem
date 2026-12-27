@@ -14,6 +14,7 @@ const existsInRepo = async (relative) => {
 const indexHtml = await readFrontend('index.html');
 const css = await readFrontend('src/index.css');
 const themeSource = await readFrontend('src/lib/theme.ts');
+const themeBootSource = await readFrontend('public/theme-init.js');
 const brandingSource = await readFrontend('src/lib/branding.ts');
 const appSource = await readFrontend('src/App.tsx');
 
@@ -152,9 +153,12 @@ test('theme persistence, page titles and initial loading avoid a theme flash', (
   assert.match(indexHtml, /rel="icon" href="\/favicon\.ico"/);
   assert.match(indexHtml, /\/branding\/aaa-favicon-32\.png/);
   assert.match(indexHtml, /rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
-  assert.match(indexHtml, /attendance\.theme/);
-  assert.match(indexHtml, /document\.documentElement\.dataset\.theme = theme/);
-  assert.ok(indexHtml.indexOf('attendance.theme') < indexHtml.indexOf('<div id="root">'), 'theme must be chosen before first paint');
+  assert.match(themeBootSource, /attendance\.theme/);
+  assert.match(themeBootSource, /document\.documentElement\.dataset\.theme = theme/);
+  const bootScript = '<script src="/theme-init.js"></script>';
+  assert.ok(indexHtml.includes(bootScript), 'theme boot must be a synchronous same-origin external script');
+  assert.ok(indexHtml.indexOf(bootScript) < indexHtml.indexOf('<div id="root">'), 'theme must be chosen before first paint');
+  assert.doesNotMatch(indexHtml, /<script(?:\s[^>]*)?>\s*[^<\s]/, 'CSP must not require inline script execution');
   assert.match(indexHtml, /boot-screen/);
   assert.match(indexHtml, /AAA Attendance Management System/);
   assert.match(indexHtml, /\/branding\/aaa-logo-128\.png/);
@@ -164,7 +168,7 @@ test('theme persistence, page titles and initial loading avoid a theme flash', (
 });
 
 test('all runtime branding is local and offline', () => {
-  for (const source of [indexHtml, css, themeSource, brandingSource]) {
+  for (const source of [indexHtml, css, themeSource, themeBootSource, brandingSource]) {
     assert.doesNotMatch(source, /https?:\/\//, 'branding/runtime theme must not reference remote URLs');
     assert.doesNotMatch(source, /@import\s+url\(/, 'runtime theme must not import remote CSS');
     assert.doesNotMatch(source, /fonts\.googleapis|cdn\.jsdelivr|cdnjs\.cloudflare|unpkg\.com/, 'runtime theme must not use a CDN');
