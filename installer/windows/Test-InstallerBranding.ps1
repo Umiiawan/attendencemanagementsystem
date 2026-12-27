@@ -22,7 +22,7 @@ Assert-Match $iss '#define AppName "AAA Attendance Management System"' 'product 
 Assert-Match $iss '#define AppShortName "AAA Attendance"' 'shortcut name'
 Assert-Match $iss '#define AppPublisher "Attendance System"' 'publisher identity'
 Assert-Match $iss '#define ClientBrand "AAA Safety & Security"' 'client brand'
-Assert-Match $iss 'AppVerName=\{#AppShortName\} Setup' 'installer display title'
+Assert-Match $iss 'AppVerName=\{#ClientBrand\} Setup' 'installer display title'
 Assert-Match $iss 'SetupIconFile=\.\.\\installer\\branding\\aaa-logo\.ico' 'installer icon'
 Assert-Match $iss 'WizardSmallImageFile=\.\.\\installer\\branding\\aaa-logo-256\.png' 'wizard branding'
 Assert-Match $iss 'UninstallDisplayIcon=\{app\}\\Branding\\aaa-logo\.ico' 'applications-list icon'
@@ -30,7 +30,7 @@ Assert-Match $iss 'Name: "\{autodesktop\}\\{#AppShortName\}"' 'desktop shortcut'
 Assert-Match $iss 'WorkingDir: "\{app\}"' 'shortcut working directory'
 Assert-Match $iss 'Launch-AttendanceSystem\.ps1' 'shortcut launcher target'
 Assert-Match $iss 'install-url\.txt' 'configured local URL argument'
-Assert-Match $iss '\[Run\][\s\S]*Flags: postinstall nowait skipifsilent unchecked' 'optional launch after installation'
+Assert-Match $iss '\[Run\][\s\S]*Flags: postinstall nowait skipifsilent' 'default launch after installation'
 if ($iss -match 'Name: "\{autodesktop\}[^"]*"; Filename: "\{app\}\\AttendanceSystem\.url"') { throw 'Legacy .url desktop shortcut remains.' }
 if ($iss -match 'Tasks: desktopicon') { throw 'Removed optional desktop task is still referenced.' }
 if ($iss -match 'Type: filesandordirs; Name: "\{commonappdata\}\\AttendanceSystem"') { throw 'Uninstall must not delete the customer data directory.' }

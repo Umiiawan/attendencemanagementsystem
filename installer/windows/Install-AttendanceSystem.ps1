@@ -55,14 +55,21 @@ $JwtSecretPath = Join-Path $SecretsDir 'jwt.key'
 $SuperuserPath = Join-Path $SecretsDir 'postgres-superuser.txt'
 $OwnerHashPath = Join-Path $SecretsDir 'owner-credential.hash'
 $DeviceKeyPath = Join-Path $SecretsDir 'device-credentials.key'
+$RecoveryKeyPath = Join-Path $SecretsDir 'backup-encryption.key'
+$IntegrityDir = Join-Path $SecretsDir 'license-integrity'
+$IntegrityKeyPath = Join-Path $IntegrityDir 'integrity.key'
+$IntegrityStatePath = Join-Path $IntegrityDir 'integrity.seal'
 $InstallLog = Join-Path $LogsDir ('install-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
 $ServiceBaselinePath = Join-Path $LogsDir 'service-baseline.log'
 $script:LogReady = $false
+$env:Backup__EncryptionKeyPath = $RecoveryKeyPath
 if ([string]::IsNullOrWhiteSpace($AppVersion)) { throw 'AppVersion is required. The AAA Attendance installer passes its build version to this helper.' }
 $script:RebootRecommended = $false
 
-foreach ($dir in @($SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, $PhotoDir, $SnapshotDir, (Join-Path $DataDir 'PostgreSQL'))) {
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+foreach ($dir in @($DataDir, $SecretsDir, $ConfigDir, $LogsDir, $BackupsDir, $PhotoDir, $SnapshotDir, (Join-Path $DataDir 'PostgreSQL'))) {
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+    $item = Get-Item -LiteralPath $dir -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe installer-managed directory.' }
 }
 
 function Protect-LogText([string]$Text) {
@@ -91,12 +98,6 @@ function New-RandomSecret([int]$Bytes) {
     return ([Convert]::ToBase64String($buffer)).Replace('+', '-').Replace('/', '_').TrimEnd('=')
 }
 
-function Protect-Path([string]$Path, [bool]$IsDirectory) {
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    $suffix = if ($IsDirectory) { ':(OI)(CI)F' } else { ':F' }
-    & icacls.exe $Path /inheritance:r /grant:r ('*S-1-5-18' + $suffix) ('*S-1-5-32-544' + $suffix) | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Could not restrict permissions on $Path." }
-}
 
 function Grant-Sid([string]$Path, [bool]$IsDirectory, [string]$Sid, [string]$Rights) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
@@ -112,6 +113,7 @@ function Grant-Sid([string]$Path, [bool]$IsDirectory, [string]$Sid, [string]$Rig
 }
 
 function Write-ProtectedText([string]$Path, [string]$Text) {
+    if (Test-Path -LiteralPath $Path) { Protect-Path $Path $false }
     [System.IO.File]::WriteAllText($Path, $Text, [System.Text.UTF8Encoding]::new($false))
     Protect-Path $Path $false
 }
@@ -432,7 +434,7 @@ function Invoke-SetupTool([string]$Arguments, [string]$Stage) {
 }
 
 function New-DiagnosticBundle([string]$Message, [string]$Line, [string]$ErrorType) {
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N')
     $work = Join-Path $env:TEMP ('attendance-diagnostics-' + $stamp)
     New-Item -ItemType Directory -Force -Path $work | Out-Null
     try {
@@ -575,6 +577,19 @@ try {
             Write-InstallLog ('Existing API production configuration could not be read for recovery: ' + $_.Exception.Message)
         }
     }
+    # Managed Windows layout is fixed. Refuse custom crypto paths instead of silently replacing them.
+    if ($null -ne $existing) {
+        foreach ($spec in @(@('License','IntegrityKeyPath',$IntegrityKeyPath), @('License','IntegrityStatePath',$IntegrityStatePath), @('Backup','EncryptionKeyPath',$RecoveryKeyPath))) {
+            $section = $existing.PSObject.Properties[$spec[0]]
+            if ($null -ne $section -and $null -ne $section.Value) {
+                $property = $section.Value.PSObject.Properties[$spec[1]]
+                if ($null -ne $property -and -not [string]::IsNullOrWhiteSpace([string]$property.Value) -and
+                    -not [string]::Equals([System.IO.Path]::GetFullPath([string]$property.Value), $spec[2], [StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'Existing custom recovery or licensing paths require an owner-reviewed migration; no keys were replaced.'
+                }
+            }
+        }
+    }
     $hadServicesBefore = @($script:ServiceBaseline | Where-Object { $_.Exists }).Count -gt 0
     $script:ExistingInstallation = ($null -ne $existing) -or $script:State.ContainsKey('version') -or ($script:State.ContainsKey('installation') -and [string]$script:State['installation'] -eq 'complete') -or $hadServicesBefore
     $databaseName = 'attendance'
@@ -610,6 +625,7 @@ try {
     foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) { Stop-ServiceIfPresent $name }
     Stop-ServiceIfPresent 'AttendanceSystemPostgres'
     Complete-Stage 'stop-existing-services'
+    Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Attendance System API*' } | Remove-NetFirewallRule -ErrorAction Stop
 
     Set-Stage 'choose-ports'
     if ($PostgresPort -le 0) { $PostgresPort = Find-FreePort 5432 5440 }
@@ -821,6 +837,14 @@ try {
         $roleSql = "CREATE ROLE $roleIdent LOGIN PASSWORD '$escapedPassword';"
         Invoke-PsqlInput 'postgres' $roleSql 'database-role-create' $superuserPassword
     }
+    Set-Stage 'recovery-key'
+    if (-not (Test-Path -LiteralPath $RecoveryKeyPath -PathType Leaf)) {
+        if ($dbExists -eq '1') { throw 'Existing database requires an owner-provisioned recovery key before upgrade. Do not replace a lost key. See H13 owner procedure.' }
+        Invoke-SetupTool 'backup-key create --confirm-new-key' 'backup-key-create'
+    }
+    Invoke-SetupTool 'backup-key check' 'backup-key-check'
+    Complete-Stage 'recovery-key'
+
     if ($dbExists -ne '1') {
         $old = $env:PGPASSWORD
         $env:PGPASSWORD = $superuserPassword
@@ -863,24 +887,35 @@ try {
         Protect-Path $preUpgradeDir $true
         $previousVersion = if ($script:State.ContainsKey('version') -and -not [string]::IsNullOrWhiteSpace([string]$script:State['version'])) { [string]$script:State['version'] } else { 'unknown' }
         $safePrevious = ($previousVersion -replace '[^A-Za-z0-9_.-]', '-')
-        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N')
         $dumpPath = Join-Path $preUpgradeDir ("pre-upgrade-$stamp-from-$safePrevious.dump")
-        $dumpName = Split-Path -Leaf $dumpPath
+        $encryptedPath = $dumpPath + ".enc"
+        $dumpName = Split-Path -Leaf $encryptedPath
         $oldPassword = $env:PGPASSWORD
         $env:PGPASSWORD = $superuserPassword
         try {
             Invoke-Captured 'pre-upgrade-pg-dump' (Join-Path $PgBin 'pg_dump.exe') @('-h', '127.0.0.1', '-p', [string]$PostgresPort, '-U', 'postgres', '-d', $databaseName, '-Fc', '-f', $dumpPath) @(0) | Out-Null
             if (-not (Test-Path -LiteralPath $dumpPath) -or (Get-Item -LiteralPath $dumpPath).Length -lt 1024) { throw 'The pre-upgrade database backup was not created or is unexpectedly small. No migrations were applied.' }
             $listOutput = Invoke-Captured 'pre-upgrade-pg-restore-list' (Join-Path $PgBin 'pg_restore.exe') @('--list', $dumpPath) @(0)
+            Invoke-Captured 'pre-upgrade-pg-restore-decode' (Join-Path $PgBin 'pg_restore.exe') @('--file', 'NUL', $dumpPath) @(0) | Out-Null
             if ([string]::IsNullOrWhiteSpace([string]$listOutput.Output)) { throw 'The pre-upgrade database backup could not be verified with pg_restore --list. No migrations were applied.' }
+        } catch {
+            if (Test-Path -LiteralPath $dumpPath) { Remove-Item -LiteralPath $dumpPath -Force -ErrorAction Stop }
+            throw
         } finally {
             if ($null -eq $oldPassword) { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue } else { $env:PGPASSWORD = $oldPassword }
         }
+        try {
+            Protect-Path $dumpPath $false
+            Invoke-SetupTool ('protect-upgrade-backup "' + $dumpPath + '" "' + $encryptedPath + '"') 'pre-upgrade-encrypt'
+        } finally { if (Test-Path -LiteralPath $dumpPath) { Remove-Item -LiteralPath $dumpPath -Force -ErrorAction Stop } }
+        $dumpPath = $encryptedPath
         Protect-Path $dumpPath $false
         $photoCount = if (Test-Path $PhotoDir) { @(Get-ChildItem -LiteralPath $PhotoDir -Recurse -File -ErrorAction SilentlyContinue).Count } else { 0 }
         $snapshotCount = if (Test-Path $SnapshotDir) { @(Get-ChildItem -LiteralPath $SnapshotDir -Recurse -File -ErrorAction SilentlyContinue).Count } else { 0 }
         $manifest = [pscustomobject]@{
-            schemaVersion = 1
+            schemaVersion = 2
+            encrypted = $true
             createdAt = (Get-Date).ToString('o')
             installerVersion = $AppVersion
             previousInstallerVersion = $previousVersion
@@ -892,7 +927,7 @@ try {
             attendanceSnapshotFiles = $snapshotCount
             photoDirectory = $PhotoDir
             snapshotDirectory = $SnapshotDir
-            note = 'Database backup verified with pg_restore --list before migrations. Photo and snapshot files remain in place and are included in the retained ProgramData directory.'
+            note = 'Encrypted database backup authenticated after pg_restore --list verification before migrations. Photo and snapshot files remain in place and are included in the retained ProgramData directory.'
         }
         $preUpgradeManifestPath = Join-Path $preUpgradeDir 'pre-upgrade-manifest.json'
         Write-ProtectedText $preUpgradeManifestPath ($manifest | ConvertTo-Json -Depth 6)
@@ -943,8 +978,12 @@ try {
     if ($null -eq $apiConfig.PSObject.Properties['License'] -or $null -eq $apiConfig.License) { Set-JsonProperty $apiConfig 'License' ([pscustomobject]@{}) }
     Set-JsonProperty $apiConfig.License 'OwnerCredentialHashPath' $OwnerHashPath
     Set-JsonProperty $apiConfig.License 'AllowRemoteSignup' $false
+    Set-JsonProperty $apiConfig.License 'IntegrityRequired' $true
+    Set-JsonProperty $apiConfig.License 'IntegrityKeyPath' $IntegrityKeyPath
+    Set-JsonProperty $apiConfig.License 'IntegrityStatePath' $IntegrityStatePath
+    Set-JsonProperty $apiConfig 'Backup' ([pscustomobject]@{ EncryptionKeyPath = $RecoveryKeyPath })
     if ($null -ne $existing -and $null -ne $existing.PSObject.Properties['License'] -and $null -ne $existing.License) {
-        foreach ($name in @('PublicKeyPem', 'ProductName', 'WarningDays', 'GraceDays', 'HardwareId', 'AllowRemoteSignup')) {
+        foreach ($name in @('PublicKeyPem', 'ProductName', 'WarningDays', 'GraceDays', 'HardwareId')) {
             if ($null -ne $existing.License.PSObject.Properties[$name]) { Set-JsonProperty $apiConfig.License $name $existing.License.$name }
         }
     }
@@ -966,7 +1005,14 @@ try {
     Set-JsonProperty $workerConfig.Jwt 'Key' $jwtKey
     if ($null -eq $workerConfig.PSObject.Properties['License'] -or $null -eq $workerConfig.License) { Set-JsonProperty $workerConfig 'License' ([pscustomobject]@{}) }
     Set-JsonProperty $workerConfig.License 'OwnerCredentialHashPath' $OwnerHashPath
+    foreach ($name in @('PublicKeyPem', 'ProductName', 'WarningDays', 'GraceDays', 'HardwareId')) {
+        if ($null -ne $apiConfig.License.PSObject.Properties[$name]) { Set-JsonProperty $workerConfig.License $name $apiConfig.License.$name }
+    }
     Set-JsonProperty $workerConfig.License 'AllowRemoteSignup' $false
+    Set-JsonProperty $workerConfig.License 'IntegrityRequired' $true
+    Set-JsonProperty $workerConfig.License 'IntegrityKeyPath' $IntegrityKeyPath
+    Set-JsonProperty $workerConfig.License 'IntegrityStatePath' $IntegrityStatePath
+    Set-JsonProperty $workerConfig 'Backup' ([pscustomobject]@{ EncryptionKeyPath = $RecoveryKeyPath })
     if ($null -eq $workerConfig.PSObject.Properties['Security'] -or $null -eq $workerConfig.Security) { Set-JsonProperty $workerConfig 'Security' ([pscustomobject]@{}) }
     Set-JsonProperty $workerConfig.Security 'DeviceCredentialKeyPath' $DeviceKeyPath
     if ($null -eq $workerConfig.PSObject.Properties['EmployeePhotoStorage'] -or $null -eq $workerConfig.EmployeePhotoStorage) { Set-JsonProperty $workerConfig 'EmployeePhotoStorage' ([pscustomobject]@{}) }
@@ -985,6 +1031,12 @@ try {
     Grant-Sid $WorkerConfigPath $false 'S-1-5-19' 'R'
     Grant-Sid $ConfigDir $true 'S-1-5-19' 'RX'
     Grant-Sid $SecretsDir $false 'S-1-5-19' 'RX'
+    if (-not (Test-Path -LiteralPath $IntegrityDir)) { New-Item -ItemType Directory -Path $IntegrityDir | Out-Null }
+    Protect-Path $IntegrityDir $true
+    Grant-Sid $IntegrityDir $true 'S-1-5-19' 'M'
+    Grant-Sid $RecoveryKeyPath $false 'S-1-5-19' 'R'
+    if (Test-Path -LiteralPath $IntegrityKeyPath) { Grant-Sid $IntegrityKeyPath $false 'S-1-5-19' 'R' }
+    if (Test-Path -LiteralPath $IntegrityStatePath) { Grant-Sid $IntegrityStatePath $false 'S-1-5-19' 'M' }
     Grant-Sid $LogsDir $true 'S-1-5-19' 'M'
     Grant-Sid $BackupsDir $true 'S-1-5-19' 'M'
     Grant-Sid $PhotoDir $true 'S-1-5-19' 'M'
@@ -996,6 +1048,7 @@ try {
     if ($null -ne $preUpgradeManifestPath) {
         $savedManifest = Read-JsonFile $preUpgradeManifestPath 'Pre-upgrade backup manifest'
         Assert-PreUpgradeBackupIntegrity -DumpPath ([string]$preUpgradeDumpPath) -Manifest $savedManifest
+        Invoke-SetupTool ('verify-upgrade-backup "' + $preUpgradeDumpPath + '"') 'pre-upgrade-authenticate'
         Write-InstallLog "Re-verified pre-upgrade backup before migrations: $preUpgradeDumpPath"
     }
     $env:ConnectionStrings__Default = $connectionString
@@ -1025,6 +1078,7 @@ try {
         -ExpectedExecutable $workerExe -ServiceAccount 'NT AUTHORITY\LocalService' -FallbackAccount 'LocalSystem' `
         -Dependency 'AttendanceSystemPostgres' -ConfigureRecoveryPolicy -EnvironmentVariables $serviceEnvironment | Out-Null
     Grant-Sid $AppDir $true 'S-1-5-19' 'RX'
+    Grant-Sid $AppDir $true 'S-1-5-32-545' 'RX'
     Grant-Sid $DataDir $false 'S-1-5-19' 'RX'
     foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) {
         Start-Service -Name $name -ErrorAction Stop
@@ -1055,9 +1109,9 @@ try {
     Complete-Stage 'services'
 
     Set-Stage 'firewall-and-launch'
+    Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Attendance System API*' } | Remove-NetFirewallRule -ErrorAction Stop
     if ($OpenFirewall) {
-        Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Attendance System API*' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-        New-NetFirewallRule -DisplayName ("Attendance System API ($ApiPort)") -Direction Inbound -Action Allow -Protocol TCP -LocalPort $ApiPort -Profile Domain,Private -ErrorAction Stop | Out-Null
+        New-NetFirewallRule -DisplayName ("Attendance System API ($ApiPort)") -Direction Inbound -Action Allow -Protocol TCP -LocalPort $ApiPort -Profile Domain,Private -RemoteAddress LocalSubnet -ErrorAction Stop | Out-Null
         $rule = Get-NetFirewallRule -DisplayName ("Attendance System API ($ApiPort)") -ErrorAction Stop
         if ($null -eq $rule) { throw 'The LAN firewall rule was not created.' }
         Write-InstallLog "Firewall rule added for TCP $ApiPort (Domain/Private only)"
@@ -1065,6 +1119,7 @@ try {
     $appUrl = "http://localhost:$ApiPort/"
     $onboardingUrl = $appUrl + 'onboarding'
     Write-ProtectedText (Join-Path $DataDir 'install-url.txt') ($appUrl + "`r`n")
+    Grant-Sid (Join-Path $DataDir 'install-url.txt') $false 'S-1-5-32-545' 'R'
     Write-InstallLog 'Installation complete; the application is unactivated until the owner activates it.'
     Write-InstallLog ("URL: " + $appUrl)
     Write-InstallLog 'Customer data, activation state, secrets, logs and backups remain under the data directory.'
@@ -1080,6 +1135,12 @@ try {
     $line = [string]$_.InvocationInfo.ScriptLineNumber
     Write-InstallLog ('ERROR in stage ' + $script:Stage + ': ' + $message)
     Write-InstallLog ('Script line: ' + $line)
+    if ($script:MigrationsStarted -or $script:ConfigurationWritten) {
+        foreach ($name in @('AttendanceSystemApi', 'AttendanceSystemWorker')) {
+            try { Stop-ServiceIfPresent $name } catch { Write-InstallLog "Could not stop $name after failed installation; administrator intervention required." }
+        }
+        Write-InstallLog 'Application services were stopped for recovery. No automatic database rollback or key replacement was attempted.'
+    }
     $bundle = New-DiagnosticBundle $message $line ([string]$_.Exception.GetType().FullName)
     if (-not [string]::IsNullOrEmpty($bundle)) { Write-InstallLog ('Diagnostic bundle: ' + $bundle) }
     exit 1

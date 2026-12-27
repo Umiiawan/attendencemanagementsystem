@@ -53,6 +53,55 @@ if (command == "backup-key")
     catch (Exception ex) { Console.Error.WriteLine($"Backup key operation refused: {ex.GetType().Name}."); return 1; }
 }
 
+// Installer maintenance: authenticate a database-only safety archive before publication.
+// No database or host initialization; input/output must be within private storage.
+if (command == "protect-upgrade-backup" || command == "verify-upgrade-backup")
+{
+    byte[]? key = null;
+    string? staging = null, pending = null;
+    try
+    {
+        bool protect = command == "protect-upgrade-backup";
+        if (args.Length != (protect ? 3 : 2)) return 2;
+        var source = Path.GetFullPath(args[1]);
+        var output = protect ? Path.GetFullPath(args[2]) : source;
+        if (!output.EndsWith(EncryptedBackup.Extension, StringComparison.OrdinalIgnoreCase)) return 2;
+        var parent = Path.GetDirectoryName(output)!;
+        ProtectedKeyFile.CheckPrivate(Path.GetDirectoryName(source)!, true);
+        ProtectedKeyFile.CheckPrivate(source, false);
+        ProtectedKeyFile.CheckPrivate(parent, true);
+        var keyPath = ProtectedKeyFile.BackupKeyPath(builder.Configuration);
+        ProtectedKeyFile.RequireSeparateKey(keyPath, parent);
+        key = ProtectedKeyFile.Read(keyPath);
+        staging = Path.Combine(parent, ".verify-" + Guid.NewGuid().ToString("N"));
+        ProtectedKeyFile.PreparePrivateDirectory(staging);
+        if (protect)
+        {
+            pending = Path.Combine(parent, ".pending-" + Guid.NewGuid().ToString("N") + EncryptedBackup.Extension);
+            await EncryptedBackup.EncryptAsync(source, null, pending, key);
+        }
+        if (await EncryptedBackup.DecryptAsync(pending ?? source, staging, key))
+            throw new InvalidDataException("Unexpected media in database-only upgrade backup.");
+        if (protect)
+        {
+            using var original = File.OpenRead(source);
+            using var decoded = File.OpenRead(Path.Combine(staging, EncryptedBackup.DumpName));
+            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(original), SHA256.HashData(decoded)))
+                throw new CryptographicException("Upgrade backup round-trip mismatch.");
+            File.Move(pending!, output); // never overwrite a previous backup
+        }
+        Console.WriteLine("Encrypted upgrade backup authenticated.");
+        return 0;
+    }
+    catch (Exception ex) { Console.Error.WriteLine($"Upgrade backup refused: {ex.GetType().Name}."); return 1; }
+    finally
+    {
+        if (key is not null) CryptographicOperations.ZeroMemory(key);
+        if (pending is not null && File.Exists(pending)) File.Delete(pending);
+        if (staging is not null && Directory.Exists(staging)) Directory.Delete(staging, true);
+    }
+}
+
 var connectionString = builder.Configuration.GetConnectionString("Default");
 if (string.IsNullOrWhiteSpace(connectionString))
 {

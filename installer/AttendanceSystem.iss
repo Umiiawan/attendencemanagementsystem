@@ -15,13 +15,13 @@
 AppId={{9C1F0B44-6D2A-4D77-9F4B-2F0C1A6E8D31}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppVerName={#AppShortName} Setup
+AppVerName={#ClientBrand} Setup
 AppPublisher={#AppPublisher}
 AppComments={#ClientBrand}. Offline attendance, access control and commercial subscription.
-DefaultDirName=C:\AttendanceSystem
+DefaultDirName={autopf}\AttendanceSystem
 DefaultGroupName={#AppShortName}
 OutputDir=..\release\customer
-OutputBaseFilename=AttendanceSystem-Setup-x64
+OutputBaseFilename=AAA Safety & Security Setup
 Compression=lzma2/max
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -56,7 +56,7 @@ Uninstallable=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "firewall"; Description: "Allow LAN browsers to reach AAA Attendance (Domain/Private profiles)"; GroupDescription: "Network:"; Flags: checkedonce
+Name: "firewall"; Description: "Allow LAN browsers to reach AAA Attendance (Domain/Private profiles)"; GroupDescription: "Network:"; Flags: unchecked
 
 [Files]
 ; Self-contained Windows applications (no .NET runtime installation required).
@@ -89,6 +89,7 @@ Source: "..\docs\h081-dependency-inventory.md"; DestDir: "{app}\Docs"; Flags: ig
 Source: "..\release\customer\release-notes.txt"; DestDir: "{app}\Docs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\LICENSE"; DestDir: "{app}\Docs"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}\Docs"; Flags: ignoreversion
+Source: "..\publish\dependency-notices\*"; DestDir: "{app}\Docs\DependencyNotices"; Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "..\release\customer\Quick-Start-Guide.pdf"; DestDir: "{app}\Docs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\release\customer\User-Manual.pdf"; DestDir: "{app}\Docs"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\release\customer\Installation-Guide.pdf"; DestDir: "{app}\Docs"; Flags: ignoreversion skipifsourcedoesntexist
@@ -121,7 +122,7 @@ Type: files; Name: "{commonprograms}\Attendance System\Uninstall Attendance Syst
 Type: dirifempty; Name: "{commonprograms}\Attendance System"
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Installer\Launch-AttendanceSystem.ps1"" -InstallUrlFile ""{commonappdata}\AttendanceSystem\install-url.txt"""; WorkingDir: "{app}"; Description: "Launch {#AppShortName}"; Flags: postinstall nowait skipifsilent unchecked
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Installer\Launch-AttendanceSystem.ps1"" -InstallUrlFile ""{commonappdata}\AttendanceSystem\install-url.txt"""; WorkingDir: "{app}"; Description: "Launch {#AppShortName}"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Installer\Uninstall-AttendanceSystem.ps1"" -DataDir ""{commonappdata}\AttendanceSystem"""; Flags: runhidden waituntilterminated

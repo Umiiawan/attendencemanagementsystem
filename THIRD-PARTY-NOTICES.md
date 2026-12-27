@@ -1,14 +1,16 @@
 # Third-party notices
 
 Attendance System includes the following third-party components. Their licenses remain in force; the
-proprietary [LICENSE](LICENSE) does not restrict rights granted by these licenses. Full license texts are
-included in the corresponding NuGet/npm packages and are available from the upstream projects.
+proprietary [LICENSE](LICENSE) does not restrict rights granted by these licenses. Full license texts are available in the corresponding package distributions or from the upstream projects.
+Windows builds collect available verbatim notices from resolved NuGet/npm packages and published runtime
+components into Docs/DependencyNotices; the inventory records packages without bundled notice files.
+This collection does not resolve missing upstream or PostgreSQL third-party DLL notices.
 
 ## Application and services (.NET 8)
 
 | Component | License | Project |
 |---|---|---|
-| .NET 8 runtime / ASP.NET Core / EF Core | MIT | https://github.com/dotnet/aspnetcore |
+| .NET 8 runtime / ASP.NET Core / EF Core | Windows runtime: .NET Library License; source and library packages: MIT | https://github.com/dotnet/aspnetcore |
 | Npgsql.EntityFrameworkCore.PostgreSQL / Npgsql | PostgreSQL License | https://github.com/npgsql/efcore.pg |
 | Serilog, Serilog.AspNetCore, Serilog.Settings.Configuration, Serilog.Sinks.Console, Serilog.Sinks.File | Apache-2.0 | https://serilog.net |
 | Swashbuckle.AspNetCore | BSD-3-Clause | https://github.com/domaindrivendev/Swashbuckle.AspNetCore |
@@ -43,7 +45,7 @@ included in the corresponding NuGet/npm packages and are available from the upst
 
 ## Database
 
-The Windows installer bundles the official PostgreSQL 16.10 Windows x64 binaries (trimmed to `pgsql/bin`,
+The Windows installer bundles the official PostgreSQL 16.16 Windows x64 binaries (trimmed to `pgsql/bin`,
 `pgsql/lib` and `pgsql/share`) under the PostgreSQL License. Source:
 https://www.postgresql.org/about/licence/
 
@@ -51,7 +53,7 @@ https://www.postgresql.org/about/licence/
 PostgreSQL Database Management System
 (formerly known as Postgres, then as Postgres95)
 
-Portions Copyright (c) 1996-2024, PostgreSQL Global Development Group
+Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
 Portions Copyright (c) 1994, The Regents of the University of California
 
 Permission to use, copy, modify, and distribute this software and its documentation for any purpose, without fee,
@@ -75,6 +77,11 @@ PostgreSQL runtime, under Microsoft's redistributable terms:
 https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
 
 The redistributable is installed offline as part of the PostgreSQL component. It is not modified.
+
+## Installer compiler
+
+Inno Setup 6 is used to compile the installer; its existing copyright notices are retained.
+Exact compiler version and applicable terms must be confirmed before distribution: https://jrsoftware.org/
 
 ## Vendor-only tooling
 

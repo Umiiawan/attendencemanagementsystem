@@ -10,7 +10,19 @@ if ([string]::IsNullOrWhiteSpace($DataDir)) { $DataDir = Join-Path $env:ProgramD
 $DataDir = [System.IO.Path]::GetFullPath($DataDir)
 $LogDir = Join-Path $DataDir 'logs'
 $logPath = Join-Path $LogDir ('prepare-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
-try { New-Item -ItemType Directory -Force -Path $LogDir | Out-Null } catch { }
+# Refuse a legacy upgrade before stopping services or replacing application files if
+# owner key provisioning has not yet been performed. Never generate a replacement here.
+if ((Test-Path -LiteralPath (Join-Path $DataDir 'PostgreSQL\data\PG_VERSION')) -and
+    -not (Test-Path -LiteralPath (Join-Path $DataDir 'secrets\backup-encryption.key') -PathType Leaf)) {
+    throw 'Existing database requires owner recovery-key provisioning before upgrade. No application files were replaced.'
+}
+foreach ($dir in @($DataDir, $LogDir, (Join-Path $DataDir 'secrets'), (Join-Path $DataDir 'config'))) {
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+    # Do not revoke service access during this preflight on an existing installation.
+    $item = Get-Item -LiteralPath $dir -Force
+    if (-not $item.PSIsContainer -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe installation directory.' }
+}
+
 
 function Write-PrepareLog([string]$Message) {
     $line = '[' + (Get-Date -Format 'o') + '] ' + $Message
@@ -63,5 +75,18 @@ foreach ($name in $serviceNames) {
         Write-PrepareLog ("Could not stop ${name}: " + $_.Exception.Message)
         throw "Service $name could not be stopped. See $logPath. Restart Windows and retry; customer data was not changed."
     }
+}
+# Before Inno copies the owner verifier, secure its parent and configuration directories.
+# Services are stopped now, so the installation helper can restore scoped service grants.
+foreach ($dir in @($DataDir, $LogDir, (Join-Path $DataDir 'secrets'), (Join-Path $DataDir 'config'))) {
+    $acl = Get-Acl -LiteralPath $dir
+    $acl.SetOwner([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($rule) }
+    foreach ($sid in @('S-1-5-18','S-1-5-32-544')) {
+        $identity = [System.Security.Principal.SecurityIdentifier]::new($sid)
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($identity,'FullControl','ContainerInherit, ObjectInherit','None','Allow'))
+    }
+    Set-Acl -LiteralPath $dir -AclObject $acl -ErrorAction Stop
 }
 exit 0

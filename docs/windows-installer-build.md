@@ -1,8 +1,10 @@
 # Windows installer build and acceptance
 
 The AAA Attendance Management System Windows installer **1.2.0** is built on a **Windows x64** machine (or the provided GitHub Actions Windows runner). The
-macOS build environment cannot produce or execute `AttendanceSystem-Setup-x64.exe`; this document is the exact
+macOS build environment cannot produce or execute `AAA Safety & Security Setup.exe`; this document is the exact
 procedure for the owner.
+
+> **H13 update:** Follow [the H13 acceptance ledger](h13-windows-installer-acceptance-plan.md) for the new candidate filename, default Program Files path, owner-only integrity enrollment, encrypted upgrade backup, dependency rights review and delivery gates. The old automated acceptance and production approval path is not sufficient for H13. Use the build-only candidate workflow or local Windows build with a synthetic owner verifier.
 
 ## What the installer contains
 
@@ -99,7 +101,7 @@ powershell -ExecutionPolicy Bypass -File installer\build-installer.ps1
 Output:
 
 ```
-release\customer\AttendanceSystem-Setup-x64.exe
+release\customer\AAA Safety & Security Setup.exe
 release\customer\build-manifest.json
 release\customer\SHA256SUMS.txt
 ```
@@ -141,7 +143,7 @@ the vendor's code-signing certificate (do not place the private key in the repos
 ```powershell
 signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 ^
   /f C:\secure\vendor-codesign.pfx /p <password> ^
-  release\customer\AttendanceSystem-Setup-x64.exe
+  release\customer\AAA Safety & Security Setup.exe
 ```
 
 Then recompute `SHA256SUMS.txt`. Code signing is optional and was not performed in this environment.

@@ -15,6 +15,15 @@ name: windows-installer
 # BCrypt verifier is stored in the secret.
 on:
   workflow_dispatch:
+    inputs:
+      h13_build_only:
+        description: 'Build candidate only; H12 regression evidence preserved, no release approval'
+        type: boolean
+        default: true
+      expected_commit:
+        description: 'Exact reviewed commit SHA (required for H13 candidate)'
+        type: string
+        required: false
   push:
     tags: ['v*']
 
@@ -28,13 +37,14 @@ concurrency:
 jobs:
   regression:
     name: Source regression gate
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.h13_build_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          global-json-file: global.json
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -68,6 +78,7 @@ jobs:
 
   build:
     needs: regression
+    if: ${{ always() && (needs.regression.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.h13_build_only && needs.regression.result == 'skipped')) }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -75,11 +86,22 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          global-json-file: global.json
 
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+
+      - name: Verify candidate checkout provenance
+        shell: pwsh
+        env:
+          H13_BUILD_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.h13_build_only }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:GITHUB_SHA) { throw 'Unexpected checkout commit.' }
+          if ($env:H13_BUILD_ONLY -eq 'true' -and ($env:EXPECTED_COMMIT -notmatch '^[a-f0-9]{40}$' -or $actual -ne $env:EXPECTED_COMMIT)) { throw 'Candidate requires the exact reviewed commit.' }
+          if (git status --porcelain) { throw 'Checkout must be clean.' }
 
       - name: Install Inno Setup 6
         shell: pwsh
@@ -88,7 +110,7 @@ jobs:
       - name: Validate installer PowerShell syntax and H08.1 policies
         shell: pwsh
         run: |
-          foreach ($file in @('installer/windows/Install-AttendanceSystem.ps1','installer/windows/InstallerIntegrity.ps1','installer/windows/InstallerServices.ps1','installer/windows/Launch-AttendanceSystem.ps1','installer/windows/Test-InstallerBranding.ps1','installer/windows/Test-InstallerIntegrity.ps1','installer/windows/Test-InstallerServiceIdentity.ps1','installer/windows/Test-InstallerServiceLifecycle.ps1','installer/windows/Test-InstallerConfigurationRecovery.ps1','installer/windows/Test-AttendanceSystemInstaller.ps1','installer/windows/Uninstall-AttendanceSystem.ps1','installer/windows/Prepare-AttendanceSystem.ps1','installer/build-installer.ps1')) {
+          foreach ($file in @('installer/windows/Install-AttendanceSystem.ps1','installer/windows/InstallerIntegrity.ps1','installer/windows/InstallerServices.ps1','installer/windows/Launch-AttendanceSystem.ps1','installer/windows/Test-InstallerBranding.ps1','installer/windows/Test-H13UpgradeBackup.ps1','installer/windows/Collect-DependencyNotices.ps1','installer/windows/Test-InstallerIntegrity.ps1','installer/windows/Test-InstallerServiceIdentity.ps1','installer/windows/Test-InstallerServiceLifecycle.ps1','installer/windows/Test-InstallerConfigurationRecovery.ps1','installer/windows/Test-AttendanceSystemInstaller.ps1','installer/windows/Uninstall-AttendanceSystem.ps1','installer/windows/Prepare-AttendanceSystem.ps1','installer/build-installer.ps1')) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$errors) | Out-Null
@@ -179,9 +201,12 @@ jobs:
       - name: Write owner credential verifier and optional legacy public key
         shell: pwsh
         env:
-          OWNER_CREDENTIAL_HASH: ${{ secrets.OWNER_CREDENTIAL_HASH }}
-          VENDOR_PUBLIC_KEY_PEM: ${{ secrets.VENDOR_PUBLIC_KEY_PEM }}
+          OWNER_CREDENTIAL_HASH: ${{ !inputs.h13_build_only && secrets.OWNER_CREDENTIAL_HASH || '' }}
+          TEST_OWNER_CREDENTIAL_HASH: ${{ secrets.TEST_OWNER_CREDENTIAL_HASH }}
+          H13_BUILD_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.h13_build_only }}
+          VENDOR_PUBLIC_KEY_PEM: ${{ !inputs.h13_build_only && secrets.VENDOR_PUBLIC_KEY_PEM || '' }}
         run: |
+          if ($env:H13_BUILD_ONLY -eq 'true') { $env:OWNER_CREDENTIAL_HASH = $env:TEST_OWNER_CREDENTIAL_HASH; $env:VENDOR_PUBLIC_KEY_PEM = '' }
           if ([string]::IsNullOrWhiteSpace($env:OWNER_CREDENTIAL_HASH)) {
             throw 'Repository secret OWNER_CREDENTIAL_HASH is missing. The software owner must create it on macOS and store only the BCrypt hash.'
           }
@@ -200,13 +225,17 @@ jobs:
       - name: Build installer
         shell: pwsh
         env:
-          VENDOR_PROVIDER_NAME: ${{ secrets.VENDOR_PROVIDER_NAME }}
-          VENDOR_SUPPORT_EMAIL: ${{ secrets.VENDOR_SUPPORT_EMAIL }}
-          VENDOR_SUPPORT_PHONE: ${{ secrets.VENDOR_SUPPORT_PHONE }}
-          VENDOR_WHATSAPP: ${{ secrets.VENDOR_WHATSAPP }}
-          VENDOR_WEBSITE: ${{ secrets.VENDOR_WEBSITE }}
-          VENDOR_RENEWAL_INSTRUCTIONS: ${{ secrets.VENDOR_RENEWAL_INSTRUCTIONS }}
+          VENDOR_PROVIDER_NAME: ${{ !inputs.h13_build_only && secrets.VENDOR_PROVIDER_NAME || '' }}
+          VENDOR_SUPPORT_EMAIL: ${{ !inputs.h13_build_only && secrets.VENDOR_SUPPORT_EMAIL || '' }}
+          VENDOR_SUPPORT_PHONE: ${{ !inputs.h13_build_only && secrets.VENDOR_SUPPORT_PHONE || '' }}
+          VENDOR_WHATSAPP: ${{ !inputs.h13_build_only && secrets.VENDOR_WHATSAPP || '' }}
+          VENDOR_WEBSITE: ${{ !inputs.h13_build_only && secrets.VENDOR_WEBSITE || '' }}
+          VENDOR_RENEWAL_INSTRUCTIONS: ${{ !inputs.h13_build_only && secrets.VENDOR_RENEWAL_INSTRUCTIONS || '' }}
         run: ./installer/build-installer.ps1
+
+      - name: H13 synthetic encrypted backup check (no database)
+        shell: powershell
+        run: ./installer/windows/Test-H13UpgradeBackup.ps1 -SetupExe 'publish/setup/AttendanceSystem.Setup.exe'
 
       - name: Verify build manifest and checksums
         shell: pwsh
@@ -216,12 +245,20 @@ jobs:
           $manifest = Get-Content 'release/customer/build-manifest.json' -Raw | ConvertFrom-Json
           if ($manifest.installerVersion -ne '1.2.0') { throw 'Build manifest version mismatch.' }
           if ($manifest.bundledDependencies.postgresql.version -ne '16.16') { throw 'Build manifest PostgreSQL version mismatch.' }
-          if ([string]::IsNullOrWhiteSpace($manifest.installer.sha256)) { throw 'Build manifest installer hash is missing.' }
+          $exe = 'release/customer/AAA Safety & Security Setup.exe'
+          $actualHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifestHash = (Get-FileHash -LiteralPath 'release/customer/build-manifest.json' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($manifest.source.commit -ne $env:GITHUB_SHA -or $manifest.source.workingTreeDirty) { throw 'Build manifest source provenance mismatch.' }
+          if ($manifest.workflow.runId -ne $env:GITHUB_RUN_ID -or $manifest.workflow.runAttempt -ne $env:GITHUB_RUN_ATTEMPT) { throw 'Build manifest workflow provenance mismatch.' }
+          if ($manifest.installer.sha256 -ne $actualHash -or $manifest.installer.bytes -ne (Get-Item -LiteralPath $exe).Length) { throw 'Installer file differs from manifest.' }
+          $sums = @(Get-Content -LiteralPath 'release/customer/SHA256SUMS.txt')
+          if ($sums.Count -ne 2 -or $sums[0] -ne "$actualHash  AAA Safety & Security Setup.exe" -or $sums[1] -ne "$manifestHash  build-manifest.json") { throw 'SHA256SUMS mismatch.' }
+          Write-Host "Verified installer SHA256: $actualHash; bytes: $($manifest.installer.bytes)"
 
       - name: Verify the artifact is a real installer and contains no vendor material
         shell: pwsh
         run: |
-          $exe = 'release/customer/AttendanceSystem-Setup-x64.exe'
+          $exe = 'release/customer/AAA Safety & Security Setup.exe'
           if (-not (Test-Path $exe)) { throw 'Installer executable was not produced.' }
           if ((Get-Item $exe).Length -lt 50MB) { throw 'Installer is unexpectedly small; it cannot contain the offline payload.' }
           $forbidden = Get-ChildItem -Path publish -Recurse -File | Where-Object {
@@ -234,18 +271,19 @@ jobs:
         with:
           name: AttendanceSystem-Installer
           path: |
-            release/customer/AttendanceSystem-Setup-x64.exe
+            release/customer/AAA Safety & Security Setup.exe
             release/customer/build-manifest.json
             release/customer/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Assemble customer package
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.h13_build_only }}
         shell: pwsh
         run: |
           $pkg = 'release/customer/package'
           Remove-Item $pkg -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-          Copy-Item 'release/customer/AttendanceSystem-Setup-x64.exe' $pkg
+          Copy-Item 'release/customer/AAA Safety & Security Setup.exe' $pkg
           Copy-Item 'release/customer/Quick-Start-Guide.pdf' $pkg
           Copy-Item 'release/customer/User-Manual.pdf' $pkg
           Copy-Item 'release/customer/Installation-Guide.pdf' $pkg
@@ -268,6 +306,7 @@ jobs:
           Compress-Archive -Path (Join-Path $pkg '*') -DestinationPath 'release/customer/AttendanceSystem-Customer-Package.zip' -Force
 
       - name: Upload customer package
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.h13_build_only }}
         uses: actions/upload-artifact@v4
         with:
           name: AttendanceSystem-Customer-Package
@@ -278,6 +317,7 @@ jobs:
 
   acceptance:
     name: Windows Server runtime acceptance
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.h13_build_only }}
     needs: build
     runs-on: windows-latest
     timeout-minutes: 90
@@ -302,7 +342,7 @@ jobs:
           TEST_OWNER_CREDENTIAL: ${{ secrets.TEST_OWNER_CREDENTIAL }}
           TEST_OWNER_CREDENTIAL_HASH: ${{ secrets.TEST_OWNER_CREDENTIAL_HASH }}
         run: |
-          $installer = (Get-ChildItem -Path acceptance-installer -Filter 'AttendanceSystem-Setup-x64.exe' -Recurse | Select-Object -First 1).FullName
+          $installer = (Get-ChildItem -Path acceptance-installer -Filter 'AAA Safety & Security Setup.exe' -Recurse | Select-Object -First 1).FullName
           if (-not $installer) { throw 'Installer artifact was not downloaded.' }
           ./installer/windows/Test-AttendanceSystemInstaller.ps1 -Installer $installer -OutputDir 'release/acceptance'
       - name: Upload acceptance report and diagnostics
@@ -314,7 +354,8 @@ jobs:
           if-no-files-found: warn
 
   release-gate:
-    name: Approved customer artifact
+    name: Approved customer artifact (blocked pending H13 manual acceptance)
+    if: ${{ false }}
     needs: [build, acceptance]
     runs-on: ubuntu-latest
     steps:
@@ -326,7 +367,7 @@ jobs:
         run: |
           ZIP=$(find package-artifact -name AttendanceSystem-Customer-Package.zip -print -quit)
           test -n "$ZIP"
-          unzip -l "$ZIP" | grep -q 'AttendanceSystem-Setup-x64.exe'
+          unzip -l "$ZIP" | grep -q 'AAA Safety & Security Setup.exe'
           rm -rf extracted
           mkdir extracted
           unzip -q "$ZIP" -d extracted

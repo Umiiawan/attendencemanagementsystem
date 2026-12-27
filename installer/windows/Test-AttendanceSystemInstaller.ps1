@@ -4,9 +4,11 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Installer,
-    [string]$AppDir = 'C:\AttendanceSystem',
+    [string]$AppDir = (Join-Path $env:ProgramFiles 'AttendanceSystem'),
     [string]$DataDir = 'C:\ProgramData\AttendanceSystem',
-    [string]$OutputDir = 'release\acceptance'
+    [string]$OutputDir = 'release\acceptance',
+    [string]$ManualOwnerSetupExe = '',
+    [switch]$ConfirmDisposableVm
 )
 
 Set-StrictMode -Version 2.0
@@ -137,7 +139,7 @@ function Assert-ConfigurationSnapshotEqual($Before, $After, [string]$Label) {
 
 function Get-SecretFingerprints {
     $result = @{}
-    foreach ($name in @('database-password.txt', 'jwt.key', 'device-credentials.key', 'owner-credential.hash', 'postgres-superuser.txt')) {
+    foreach ($name in @('database-password.txt', 'jwt.key', 'device-credentials.key', 'owner-credential.hash', 'postgres-superuser.txt', 'backup-encryption.key')) {
         $result[$name] = Get-FileFingerprint (Join-Path $DataDir ('secrets\' + $name))
     }
     return $result
@@ -347,8 +349,12 @@ function Assert-PreUpgradeBackup {
     if ($item.Length -ne [long]$manifest.dumpBytes) { throw 'Pre-upgrade dump size does not match its manifest.' }
     $actualHash = (Get-FileHash -LiteralPath $dump -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actualHash -ne ([string]$manifest.dumpSha256).ToLowerInvariant()) { throw 'Pre-upgrade dump hash does not match its manifest.' }
-    $list = & (Join-Path $AppDir 'PostgreSQL\pgsql\bin\pg_restore.exe') --list $dump
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace(($list | Out-String))) { throw 'Pre-upgrade backup failed pg_restore --list verification.' }
+    if (-not $manifest.encrypted -or -not $dump.EndsWith('.dump.enc')) { throw 'Upgrade backup is not encrypted.' }
+    $env:Backup__EncryptionKeyPath = Join-Path $DataDir 'secrets\backup-encryption.key'
+    try {
+        & (Join-Path $AppDir 'Setup\AttendanceSystem.Setup.exe') verify-upgrade-backup $dump
+        if ($LASTEXITCODE -ne 0) { throw 'Encrypted upgrade backup authentication failed.' }
+    } finally { Remove-Item Env:Backup__EncryptionKeyPath -ErrorAction SilentlyContinue }
     Record 'pre-upgrade-backup' PASS $manifest.dumpFile
     return [pscustomobject]@{
         ManifestPath = $manifestFile.FullName
@@ -366,7 +372,7 @@ function Get-LatestInstallLog([datetime]$Since) {
     return $installLog.FullName
 }
 
-function Invoke-Install([string]$Label, [string]$Tasks = 'firewall', [switch]$ExpectFailure) {
+function Invoke-Install([string]$Label, [string]$Tasks = '', [switch]$ExpectFailure) {
     $log = Join-Path $OutputDir ($Label + '-setup.log')
     Write-Host "[START] $Label"
     $log = [System.IO.Path]::GetFullPath($log)
@@ -572,9 +578,12 @@ $exitCode = 0
 try {
     New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
     Write-Host ("Acceptance OS: " + (Get-CimInstance Win32_OperatingSystem).Caption + " build " + (Get-CimInstance Win32_OperatingSystem).BuildNumber)
-    if ($env:GITHUB_ACTIONS -ne 'true') {
-        throw 'Acceptance cleanup is restricted to GitHub Actions.'
+    if (-not $ConfirmDisposableVm -or $env:GITHUB_ACTIONS -eq 'true' -or [Console]::IsInputRedirected -or
+        [string]::IsNullOrWhiteSpace($ManualOwnerSetupExe) -or -not (Test-Path -LiteralPath $ManualOwnerSetupExe -PathType Leaf)) {
+        throw 'BLOCKED: H13 acceptance requires an explicitly confirmed disposable Windows VM and interactive vendor-only Setup executable. No cleanup performed.'
     }
+    $ManualOwnerSetupExe = [System.IO.Path]::GetFullPath($ManualOwnerSetupExe)
+    if ($AppDir -ne (Join-Path $env:ProgramFiles 'AttendanceSystem') -or $DataDir -ne (Join-Path $env:ProgramData 'AttendanceSystem')) { throw 'Acceptance cleanup requires the exact default disposable VM paths.' }
     Write-Host '[START] Test environment cleanup'
     Cleanup-TestEnvironment
     Write-Host '[DONE] Test environment cleanup'
@@ -585,6 +594,23 @@ try {
     Assert-Database 'fresh'
     $port = Get-AppPort
     Set-TestOwnerHash
+    # Preserve H12 owner-only interactive enrollment; synthetic credential only.
+    Stop-Service AttendanceSystemWorker -ErrorAction Stop
+    Stop-Service AttendanceSystemApi -ErrorAction Stop
+    Push-Location (Join-Path $DataDir 'config')
+    $oldEnvironment = $env:DOTNET_ENVIRONMENT
+    try {
+        $env:DOTNET_ENVIRONMENT = 'Production'
+        & $ManualOwnerSetupExe license-integrity enroll --confirm-reviewed-claims
+        if ($LASTEXITCODE -ne 0) { throw 'Manual test owner enrollment failed.' }
+    } finally {
+        Pop-Location
+        $env:DOTNET_ENVIRONMENT = $oldEnvironment
+    }
+    Start-Service AttendanceSystemApi -ErrorAction Stop
+    Start-Service AttendanceSystemWorker -ErrorAction Stop
+    Wait-Health $port
+    Record 'manual-owner-enrollment' PASS 'synthetic owner credential accepted'
     Invoke-Activation $port
     Invoke-AdminSignupAndLogin $port
 

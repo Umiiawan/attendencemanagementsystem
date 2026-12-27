@@ -4,6 +4,10 @@ The Inno Setup script builds the **AAA Attendance Management System offline cust
 on Windows with Inno Setup 6. This repository contains the complete source, the offline PostgreSQL/VC++ payloads and
 a GitHub Actions workflow; the executable was not compiled in the macOS build environment.
 
+## H13 candidate (Windows acceptance pending)
+
+The expected candidate is `release/customer/AAA Safety & Security Setup.exe` (Windows x64). New installations default to Program Files; saved installation paths remain in use. H13 requires a separately held vendor Setup executable for interactive, reviewed license integrity enrollment before activation, plus independently held recovery-key and seal copies. Do not distribute or activate a customer installation until the [H13 acceptance ledger](../docs/h13-windows-installer-acceptance-plan.md) is satisfied. Build and test with synthetic credentials first; an unsigned candidate is not an approved release.
+
 ## Owner preparation (macOS)
 
 > The customer Setup tool is built with `CUSTOMER_BUILD` and does **not** include the owner-credential command.
@@ -61,10 +65,10 @@ from `frontend/package.json`; the build passes the same value to Inno Setup as `
   The Domain/Private LAN firewall rule and all-interface binding are enabled only when the explicit LAN task is selected.
 - Creates a branded **AAA Attendance** desktop shortcut and Start Menu entry. Both use the original AAA ICO and target
   the installed one-click PowerShell launcher, which starts stopped services, waits for health and opens the configured
-  local URL. The Finish page also offers optional launch.
+  local URL. The Finish page offers launch selected by default.
 - Keeps the installer title **AAA Attendance Setup**, product **AAA Attendance Management System** and client brand
   **AAA Safety & Security** while preserving the existing AppId, publisher, service and database identifiers.
-- Creates a verified pre-upgrade database backup and manifest before migrations; preserves the database, subscription,
+- Creates an authenticated encrypted pre-upgrade database backup and manifest before migrations; preserves the database, subscription,
   configuration, secrets, images, logs and backups during repair/upgrade.
 - Preserves `C:\ProgramData\AttendanceSystem` by default during uninstall.
 

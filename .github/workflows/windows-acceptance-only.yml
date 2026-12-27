@@ -36,7 +36,7 @@ jobs:
         run: |
           $installer = Get-ChildItem `
             -Path acceptance-installer `
-            -Filter AttendanceSystem-Setup-x64.exe `
+            -Filter 'AAA Safety & Security Setup.exe' `
             -Recurse | Select-Object -First 1
 
           if ($null -eq $installer) {

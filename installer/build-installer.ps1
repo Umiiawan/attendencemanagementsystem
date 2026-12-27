@@ -1,5 +1,5 @@
 # Builds the offline Windows x64 installer. Run on a Windows 11/x64 build machine as Administrator.
-# Produces release\customer\AttendanceSystem-Setup-x64.exe plus SHA256SUMS.txt.
+# Produces release\customer\AAA Safety & Security Setup.exe plus SHA256SUMS.txt.
 # Required offline payloads:
 #   installer\postgres\postgresql-16.16-1-windows-x64-minimal.zip
 #   installer\postgres\VC_redist.x64.exe
@@ -21,6 +21,8 @@ try {
   $vcRedist = Join-Path $root 'installer\postgres\VC_redist.x64.exe'
   if (-not (Test-Path $pgZip)) { throw "Bundled PostgreSQL payload not found: $pgZip" }
   if (-not (Test-Path $vcRedist)) { throw "Bundled VC++ runtime not found: $vcRedist" }
+  if ((Get-FileHash -LiteralPath $pgZip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd0d2a5f8eb5f001936cdb70a961da03664c53576656bb4b40ef831765bd900a7') { throw 'PostgreSQL payload hash mismatch.' }
+  if ((Get-FileHash -LiteralPath $vcRedist -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b') { throw 'VC++ payload hash mismatch.' }
   foreach ($script in @('installer\windows\Install-AttendanceSystem.ps1','installer\windows\InstallerIntegrity.ps1','installer\windows\InstallerServices.ps1','installer\windows\Prepare-AttendanceSystem.ps1','installer\windows\Uninstall-AttendanceSystem.ps1','installer\windows\Launch-AttendanceSystem.ps1')) {
     if (-not (Test-Path $script)) { throw "Installer helper script is missing: $script" }
   }
@@ -50,7 +52,7 @@ try {
       if ($null -eq $pgArchive.GetEntry($entryName)) { throw "PostgreSQL payload is missing required entry: $entryName" }
     }
   } finally { $pgArchive.Dispose() }
-  Remove-Item 'release\customer\AttendanceSystem-Setup-x64.exe' -Force -ErrorAction SilentlyContinue
+  Remove-Item 'release\customer\AAA Safety & Security Setup.exe' -Force -ErrorAction SilentlyContinue
 
   Write-Host 'Publishing API, Worker and Setup (self-contained win-x64)...'
   Remove-Item -Path 'publish' -Recurse -Force -ErrorAction SilentlyContinue
@@ -147,13 +149,17 @@ try {
   $mutableFolders = @(Get-ChildItem -Path 'publish' -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('employee_photos','attendance_snapshots','backups','logs') })
   if ($mutableFolders.Count -gt 0) { throw "Refusing to build: mutable data directories were published under Program Files: $($mutableFolders.FullName -join ', ')" }
 
+  & ./installer/windows/Collect-DependencyNotices.ps1 -PublishRoot 'publish' -FrontendRoot 'frontend' -Destination 'publish/dependency-notices'
   Write-Host 'Compiling installer...'
   $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-  if (Get-Command iscc -ErrorAction SilentlyContinue) { $iscc = 'iscc' }
+  if (Get-Command iscc -ErrorAction SilentlyContinue) { $iscc = (Get-Command iscc).Source }
+  $innoVersion = [string](Get-Item -LiteralPath $iscc).VersionInfo.FileVersion
+  $vcVersion = [string](Get-Item -LiteralPath $vcRedist).VersionInfo.FileVersion
+  if ([string]::IsNullOrWhiteSpace($innoVersion) -or [string]::IsNullOrWhiteSpace($vcVersion)) { throw 'Dependency file version metadata unavailable.' }
   & $iscc ("/DAppVersion=" + $script:InstallerVersion) 'installer\AttendanceSystem.iss'
   if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 
-  $artifact = Join-Path $root 'release\customer\AttendanceSystem-Setup-x64.exe'
+  $artifact = Join-Path $root 'release\customer\AAA Safety & Security Setup.exe'
   if (-not (Test-Path $artifact)) { throw 'Installer artifact was not produced.' }
   $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($artifact).FileVersion
   $expectedFileVersion = $script:InstallerVersion + '.0'
@@ -173,12 +179,14 @@ try {
   $setupVersion = [string](Get-Item 'publish\setup\AttendanceSystem.Setup.exe').VersionInfo.FileVersion
   $manifest = [ordered]@{
     schemaVersion = 1
-    product = 'Attendance System'
+    product = 'AAA Attendance Management System'
     installerVersion = $script:InstallerVersion
     builtAtUtc = (Get-Date).ToUniversalTime().ToString('o')
-    source = [ordered]@{ branch = $sourceBranch; commit = $sourceCommit }
+    source = [ordered]@{ branch = $sourceBranch; commit = $sourceCommit; workingTreeDirty = [bool](git status --porcelain) }
     target = 'win-x64'
     installerTechnology = 'Inno Setup 6'
+    innoCompilerVersion = $innoVersion
+    workflow = [ordered]@{ runId = $env:GITHUB_RUN_ID; runAttempt = $env:GITHUB_RUN_ATTEMPT }
     codeSigning = 'not configured; artifact is unsigned unless the owner signs it and recomputes SHA256SUMS.txt'
     runtime = [ordered]@{ dotnet = 'net8.0 self-contained win-x64'; bundledRuntimeVersion = $bundledRuntimeVersion; dotnetSdk = $dotnetVersion; node = $nodeVersion; nodeRuntimeRequired = $false }
     components = [ordered]@{
@@ -189,11 +197,11 @@ try {
     }
     bundledDependencies = [ordered]@{
       postgresql = [ordered]@{ version = '16.16'; file = 'installer/postgres/postgresql-16.16-1-windows-x64-minimal.zip'; sha256 = $pgHash; contains = @('pgsql/bin','pgsql/lib','pgsql/share'); backupTools = @('pg_dump.exe','pg_restore.exe') }
-      vcRuntime = [ordered]@{ file = 'installer/postgres/VC_redist.x64.exe'; sha256 = $vcHash }
+      vcRuntime = [ordered]@{ version = $vcVersion; file = 'installer/postgres/VC_redist.x64.exe'; sha256 = $vcHash }
       skiaSharp = [ordered]@{ version = '2.88.8'; nativeAssets = @('SkiaSharp.NativeAssets.Win32'); nativeLibrary = 'libSkiaSharp.dll' }
     }
     network = [ordered]@{ defaultBind = '127.0.0.1'; lanExposure = 'explicit installer task only'; databaseBind = '127.0.0.1' }
-    installer = [ordered]@{ path = 'release/customer/AttendanceSystem-Setup-x64.exe'; bytes = $artifactLength; sha256 = $artifactHash; version = ($script:InstallerVersion + '.0') }
+    installer = [ordered]@{ path = 'release/customer/AAA Safety & Security Setup.exe'; bytes = $artifactLength; sha256 = $artifactHash; version = ($script:InstallerVersion + '.0') }
     customerPackage = 'generated by windows-installer workflow after acceptance'
     offline = $true
     notices = 'THIRD-PARTY-NOTICES.md'
@@ -202,7 +210,7 @@ try {
   $manifest | ConvertTo-Json -Depth 10 | Set-Content $manifestPath -Encoding UTF8
   $manifestHash = (Get-FileHash $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
   @(
-    ($artifactHash + '  AttendanceSystem-Setup-x64.exe'),
+    ($artifactHash + '  AAA Safety & Security Setup.exe'),
     ($manifestHash + '  build-manifest.json')
   ) | Set-Content 'release\customer\SHA256SUMS.txt' -Encoding ASCII
   Write-Host "Installer: $artifact"
